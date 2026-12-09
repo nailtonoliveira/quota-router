@@ -1,0 +1,5 @@
+{
+  "name": "quota-router",
+  "displayName": "Quota Router (Senior + GOAT)",
+  "description": "Global Senior/GOAT Gemini orchestration: delegates research and triage to Flash/Flash-Lite, preserves prompt cache, and escalates to Pro only on failure."
+}

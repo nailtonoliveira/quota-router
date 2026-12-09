@@ -1,0 +1,17 @@
+{
+  "quota-router-subagent-model": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/enforce_subagent_model.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
