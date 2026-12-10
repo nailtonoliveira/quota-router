@@ -33,15 +33,15 @@ class TestClaudeCodeHook(unittest.TestCase):
                 "tool_name": "Agent",
                 "tool_input": {
                     "subagent_type": "Explore",
-                    "description": "Find auth middleware",
-                    "prompt": "Locate auth middleware files.",
+                    "description": "Find API routes",
+                    "prompt": "Locate API route files.",
                 },
             }
         )
         self.assertIsNotNone(out)
         updated = out["hookSpecificOutput"]["updatedInput"]
         self.assertEqual(updated["model"], "haiku")
-        self.assertEqual(updated["description"], "Find auth middleware")
+        self.assertEqual(updated["description"], "Find API routes")
 
     def test_routes_test_subagent_to_sonnet(self) -> None:
         out = run_hook(
@@ -77,6 +77,95 @@ class TestClaudeCodeHook(unittest.TestCase):
             }
         )
         self.assertIsNone(out)
+
+    def test_substring_false_positives_do_not_trigger_downgrade(self) -> None:
+        for description in (
+            "Build product catalog",
+            "Design login flow",
+            "Refactor dialog component",
+            "Update docker image",
+            "Fetch latest schema",
+        ):
+            with self.subTest(description=description):
+                out = run_hook(
+                    {
+                        "tool_name": "Agent",
+                        "tool_input": {
+                            "subagent_type": "general-purpose",
+                            "description": description,
+                        },
+                    }
+                )
+                self.assertIsNone(out)
+
+    def test_security_blocklist_never_downgraded(self) -> None:
+        cases = [
+            ("Explore", "Explore codebase", "Check security configuration"),
+            ("Explore", "Scan logs", "Perform audit of access rules"),
+            ("general-purpose", "Find auth middleware", "Locate auth middleware files."),
+            ("Explore", "Search files", "Inspect crypto key rotation"),
+            ("general-purpose", "Scan logs for errors", "Debug payment checkout failure"),
+            ("Explore", "Explore codebase", "Review authentication and payments"),
+        ]
+        for subagent_type, description, prompt in cases:
+            with self.subTest(subagent_type=subagent_type, description=description, prompt=prompt):
+                out = run_hook(
+                    {
+                        "tool_name": "Agent",
+                        "tool_input": {
+                            "subagent_type": subagent_type,
+                            "description": description,
+                            "prompt": prompt,
+                        },
+                    }
+                )
+                self.assertIsNone(out)
+
+    def test_legitimate_whole_word_matches_route_as_expected(self) -> None:
+        out_scan_logs = run_hook(
+            {
+                "tool_name": "Agent",
+                "tool_input": {
+                    "subagent_type": "general-purpose",
+                    "description": "Scan logs for warnings",
+                },
+            }
+        )
+        self.assertIsNotNone(out_scan_logs)
+        self.assertEqual(
+            out_scan_logs["hookSpecificOutput"]["updatedInput"]["model"],
+            "haiku",
+        )
+
+        out_explore = run_hook(
+            {
+                "tool_name": "Task",
+                "tool_input": {
+                    "subagent_type": "general-purpose",
+                    "description": "Explore codebase layout",
+                },
+            }
+        )
+        self.assertIsNotNone(out_explore)
+        self.assertEqual(
+            out_explore["hookSpecificOutput"]["updatedInput"]["model"],
+            "haiku",
+        )
+
+        out_author = run_hook(
+            {
+                "tool_name": "Agent",
+                "tool_input": {
+                    "subagent_type": "Explore",
+                    "description": "Find author metadata",
+                },
+            }
+        )
+        self.assertIsNotNone(out_author)
+        self.assertEqual(
+            out_author["hookSpecificOutput"]["updatedInput"]["model"],
+            "haiku",
+        )
 
 
 if __name__ == "__main__":
