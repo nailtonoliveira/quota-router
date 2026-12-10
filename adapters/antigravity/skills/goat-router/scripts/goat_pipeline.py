@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import pathlib
 import shlex
 import subprocess
 from collections.abc import Sequence
@@ -171,6 +172,7 @@ def run_argv(
     argv: Sequence[str],
     timeout: int = 180,
     max_chars: int = 4000,
+    cwd: str | None = None,
 ) -> tuple[int, str]:
     """Execute an argv command without a shell (CI=true) and return (returncode, tail_output)."""
     args_list = [str(part) for part in argv]
@@ -186,6 +188,7 @@ def run_argv(
             text=True,
             timeout=timeout,
             env=env,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired:
         return 124, f"Command timed out after {timeout}s"
@@ -282,6 +285,66 @@ def validate_explicit_test_cmd(cmd: str) -> list[str]:
     if not argv or not argv[0]:
         raise ValueError("Empty command")
     return argv
+
+
+def _format_untracked_file_diff(rel_path: str, base_dir: pathlib.Path) -> str | None:
+    """Format a UTF-8 untracked file as a unified diff snippet, skipping binaries safely."""
+    file_path = base_dir / rel_path
+    if not file_path.is_file():
+        return None
+    try:
+        raw = file_path.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+    lines = [
+        f"diff --git a/{rel_path} b/{rel_path}",
+        "new file mode 100644",
+        "--- /dev/null",
+        f"+++ b/{rel_path}",
+    ]
+    text_lines = text.splitlines()
+    if text_lines:
+        lines.append(f"@@ -0,0 +1,{len(text_lines)} @@")
+        lines.extend(f"+{line}" for line in text_lines)
+    return "\n".join(lines)
+
+
+def collect_git_diff(max_chars: int = 12000, cwd: str | None = None) -> str:
+    """Collect tracked git diff plus unified diff snippets for untracked non-ignored files."""
+    if max_chars <= 0:
+        return ""
+
+    sections: list[str] = []
+    diff_rc, tracked_diff = run_argv(["git", "diff"], timeout=30, max_chars=max_chars, cwd=cwd)
+    if diff_rc == 0 and tracked_diff.strip():
+        sections.append(tracked_diff)
+
+    ls_rc, untracked_out = run_argv(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        timeout=30,
+        max_chars=max_chars,
+        cwd=cwd,
+    )
+    if ls_rc == 0 and untracked_out.strip():
+        base_dir = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
+        for rel_path in untracked_out.splitlines():
+            rel_path = rel_path.strip()
+            if not rel_path:
+                continue
+            snippet = _format_untracked_file_diff(rel_path, base_dir)
+            if snippet:
+                sections.append(snippet)
+
+    if not sections:
+        return ""
+    return _truncate_output("\n\n".join(sections), None, max_chars)
 
 
 def run_shell(
@@ -589,7 +652,7 @@ async def run_pipeline(
 
     # Phase 5: Escalate & Review
     phase_callable("Escalate & Review")
-    _, diff_out = run_argv(["git", "diff"], timeout=30, max_chars=12000)
+    diff_out = collect_git_diff(max_chars=12000)
     fix_res = None
     review_res = None
 
