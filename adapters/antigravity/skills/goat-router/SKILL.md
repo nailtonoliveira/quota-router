@@ -26,7 +26,8 @@ Call `run_workflow` with:
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `task` | `string` | *(required)* | Clear goal, constraints, and acceptance criteria. |
-| `test_cmd` | `string` | `""` | Shell command run directly with zero LLM tokens (e.g., `"pytest -q"`, `"npm test"`, `"go test ./..."`). |
+| `test_cmd` | `string` | `""` | Explicit test command run with `shell=False` (`shlex.split`) and zero LLM tokens (e.g., `"pytest -q"`, `"npm test"`, `"go test ./..."`). Preferred over LLM suggestions. |
+| `allow_suggested_test_cmd` | `boolean` | `false` | Opt-in to execute the Edit agent's `suggested_test_cmd` when `test_cmd` is empty. Disabled by default; when `true`, only allowlisted runners (`pytest`, `python3 -m unittest`, `python -m unittest`, `npm test`, `vitest`, `go test`, `cargo test`) without shell metacharacters are allowed. |
 | `scope_hint` | `string` | `""` | Optional directories, files, or symbols to focus Search. |
 | `complexity` | `string` | `"auto"` | `"auto"` (starts Plan+Edit on `flash`, uses `pro` for Plan if Search flags `high` risk or >6 files), `"standard"` (always starts on `flash`), or `"high"` (`pro` Plan + `flash` Edit). |
 | `max_flash_retries` | `integer` | `0` | Cheap `flash` fix retries after a test failure before escalating to `pro` (`0` escalates to `pro` on first failure). |
@@ -42,6 +43,7 @@ Call `run_workflow` with:
   "Args": {
     "task": "Add token-bucket rate limiting middleware to src/api/server.py and unit tests.",
     "test_cmd": "pytest tests/test_rate_limit.py -q",
+    "allow_suggested_test_cmd": false,
     "scope_hint": "src/api/, tests/",
     "complexity": "auto",
     "max_flash_retries": 0,
