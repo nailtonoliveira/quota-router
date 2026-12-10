@@ -2,6 +2,7 @@
 """Claude Code PreToolUse hook that enforces cost-aware subagent model tiers."""
 
 import json
+import re
 import sys
 
 EXPLICIT_MODELS = {"haiku", "sonnet", "opus"}
@@ -18,6 +19,7 @@ HAIKU_KEYWORDS = (
     "summarizer",
     "summary",
     "log",
+    "logs",
     "search",
     "diff review",
     "sanity review",
@@ -40,8 +42,22 @@ SONNET_KEYWORDS = (
 )
 
 
+SECURITY_BLOCKLIST_RE = re.compile(
+    r"\b(?:security|securities|audit(?:s|ed|ing|or|ors)?|"
+    r"auth(?:enticat(?:e|ed|es|ing|ion)|oriz(?:e|ed|es|ing|ation)|n|z)?|"
+    r"crypto(?:graphy|graphic)?|payments?)\b",
+    re.IGNORECASE,
+)
+
+
 def _has_keyword(text: str, keywords: tuple[str, ...]) -> bool:
-    return any(kw in text for kw in keywords)
+    if not text:
+        return False
+    return any(re.search(rf"\b{re.escape(kw)}\b", text, re.IGNORECASE) for kw in keywords)
+
+
+def _is_security_sensitive(text: str) -> bool:
+    return bool(text and SECURITY_BLOCKLIST_RE.search(text))
 
 
 def route_subagent_input(tool_input: dict) -> dict | None:
@@ -54,6 +70,11 @@ def route_subagent_input(tool_input: dict) -> dict | None:
 
     subagent_type = str(tool_input.get("subagent_type") or "").strip().lower()
     description = str(tool_input.get("description") or "").strip().lower()
+    prompt = str(tool_input.get("prompt") or "").strip().lower()
+
+    if _is_security_sensitive(f"{subagent_type} {description} {prompt}".strip()):
+        return None
+
     combined = f"{subagent_type} {description}".strip()
 
     target: str | None = None

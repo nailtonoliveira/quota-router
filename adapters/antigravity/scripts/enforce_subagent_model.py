@@ -2,6 +2,7 @@
 """PreToolUse hook that enforces cost-aware subagent model tiers."""
 
 import json
+import re
 import sys
 
 EXPLICIT_TIERS = {"flash_lite", "flash", "pro"}
@@ -17,6 +18,7 @@ FLASH_LITE_KEYWORDS = (
     "summarizer",
     "summary",
     "log",
+    "logs",
 )
 
 FLASH_KEYWORDS = (
@@ -36,8 +38,22 @@ FLASH_KEYWORDS = (
 )
 
 
+SECURITY_BLOCKLIST_RE = re.compile(
+    r"\b(?:security|securities|audit(?:s|ed|ing|or|ors)?|"
+    r"auth(?:enticat(?:e|ed|es|ing|ion)|oriz(?:e|ed|es|ing|ation)|n|z)?|"
+    r"crypto(?:graphy|graphic)?|payments?)\b",
+    re.IGNORECASE,
+)
+
+
 def _has_keyword(text: str, keywords: tuple[str, ...]) -> bool:
-    return any(kw in text for kw in keywords)
+    if not text:
+        return False
+    return any(re.search(rf"\b{re.escape(kw)}\b", text, re.IGNORECASE) for kw in keywords)
+
+
+def _is_security_sensitive(text: str) -> bool:
+    return bool(text and SECURITY_BLOCKLIST_RE.search(text))
 
 
 def main() -> int:
@@ -73,6 +89,11 @@ def main() -> int:
 
     type_name = str(args.get("TypeName") or args.get("typeName") or "").strip().lower()
     role = str(args.get("Role") or args.get("role") or "").strip().lower()
+    prompt = str(args.get("Prompt") or args.get("prompt") or "").strip().lower()
+
+    if _is_security_sensitive(f"{type_name} {role} {prompt}".strip()):
+        print(json.dumps({"decision": "allow"}))
+        return 0
 
     target: str | None = None
     if type_name == "research":

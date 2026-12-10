@@ -88,6 +88,114 @@ class TestAntigravityHook(unittest.TestCase):
         )
         self.assertEqual(out, {"decision": "allow"})
 
+    def test_substring_false_positives_do_not_trigger_downgrade(self) -> None:
+        for role in (
+            "Catalog Manager",
+            "Login Flow Designer",
+            "Dialog Coordinator",
+            "Docker Architect",
+            "Latest Release Planner",
+        ):
+            with self.subTest(role=role):
+                out = run_hook(
+                    {
+                        "toolCall": {
+                            "name": "invoke_subagent",
+                            "args": {
+                                "TypeName": "self",
+                                "Role": role,
+                                "Model": "inherit",
+                            },
+                        }
+                    }
+                )
+                self.assertEqual(out, {"decision": "allow"})
+
+        # "catalog" / "login" / "docker" / "latest" inside research role should route to flash, not flash_lite.
+        out = run_hook(
+            {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "research",
+                        "Role": "Catalog Login Docker Latest",
+                        "Model": "inherit",
+                    },
+                }
+            }
+        )
+        self.assertEqual(out["decision"], "allow")
+        self.assertEqual(out["overwrite"], {"Model": "flash"})
+
+    def test_security_blocklist_never_downgraded(self) -> None:
+        cases = [
+            ("research", "Codebase Explorer", "Review security posture and scan logs"),
+            ("research", "Log Scanner", "Audit user permissions"),
+            ("research", "Symbol Lookup", "Explore auth middleware"),
+            ("self", "Crypto Explorer", "Scan key storage"),
+            ("research", "Log Analyzer", "Verify payment webhook handling"),
+            ("research", "Codebase Explorer", "Inspect authentication and payments flows"),
+        ]
+        for type_name, role, prompt in cases:
+            with self.subTest(type_name=type_name, role=role, prompt=prompt):
+                out = run_hook(
+                    {
+                        "toolCall": {
+                            "name": "invoke_subagent",
+                            "args": {
+                                "TypeName": type_name,
+                                "Role": role,
+                                "Prompt": prompt,
+                                "Model": "inherit",
+                            },
+                        }
+                    }
+                )
+                self.assertEqual(out, {"decision": "allow"})
+
+    def test_legitimate_whole_word_matches_route_as_expected(self) -> None:
+        out_lite = run_hook(
+            {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "self",
+                        "Role": "Scan logs",
+                        "Model": "inherit",
+                    },
+                }
+            }
+        )
+        self.assertEqual(out_lite["overwrite"], {"Model": "flash_lite"})
+
+        out_flash = run_hook(
+            {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "self",
+                        "Role": "Explore codebase",
+                        "Model": "inherit",
+                    },
+                }
+            }
+        )
+        self.assertEqual(out_flash["overwrite"], {"Model": "flash"})
+
+        out_author = run_hook(
+            {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "research",
+                        "Role": "Author Docs",
+                        "Model": "inherit",
+                    },
+                }
+            }
+        )
+        self.assertEqual(out_author["overwrite"], {"Model": "flash"})
+
 
 if __name__ == "__main__":
     unittest.main()
