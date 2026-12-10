@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 from collections.abc import Sequence
@@ -166,6 +167,49 @@ def _truncate_output(stdout: str | None, stderr: str | None, max_chars: int) -> 
     if len(combined) > max_chars:
         combined = "...[truncated]\n" + combined[-max_chars:]
     return combined
+
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (
+        re.compile(r"Bearer\s+[A-Za-z0-9._\-+/=]+"),
+        "Bearer [REDACTED]",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_])sk[_-][A-Za-z0-9_\-]{12,}"),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})"
+        ),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_\-]{20,}"),
+        "[REDACTED]",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}"),
+        "[REDACTED]",
+    ),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Redact common API keys, bearer tokens, and PEM private keys from text."""
+    if not text:
+        return text
+    redacted = text
+    for pattern, replacement in _SECRET_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    return redacted
 
 
 def run_argv(
@@ -629,6 +673,7 @@ async def run_pipeline(
 
     if effective_test_cmd:
         rc, test_out = run_shell(effective_test_cmd)
+        test_out = redact_secrets(test_out)
         log_callable(f"Test `{effective_test_cmd}` exited with code {rc}")
 
         while rc != 0 and flash_attempts < max_flash_retries:
@@ -642,6 +687,7 @@ async def run_pipeline(
                 set(trace["changed_files"] + edit_res["changed_files"])
             )
             rc, test_out = run_shell(effective_test_cmd)
+            test_out = redact_secrets(test_out)
             log_callable(f"Retry {flash_attempts} test exited with code {rc}")
 
         trace["test_passed"] = rc == 0
@@ -652,7 +698,7 @@ async def run_pipeline(
 
     # Phase 5: Escalate & Review
     phase_callable("Escalate & Review")
-    diff_out = collect_git_diff(max_chars=12000)
+    diff_out = redact_secrets(collect_git_diff(max_chars=12000))
     fix_res = None
     review_res = None
 
@@ -679,6 +725,7 @@ async def run_pipeline(
             set(trace["changed_files"] + fix_res["changed_files"])
         )
         rc, test_out = run_shell(effective_test_cmd)
+        test_out = redact_secrets(test_out)
         trace["test_passed"] = rc == 0
         log_callable(f"Post-escalation test exited with code {rc}")
     elif run_diff_review and diff_out.strip():
