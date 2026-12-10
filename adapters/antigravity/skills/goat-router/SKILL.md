@@ -26,13 +26,17 @@ Call `run_workflow` with:
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `task` | `string` | *(required)* | Clear goal, constraints, and acceptance criteria. |
-| `test_cmd` | `string` | `""` | Explicit test command run with `shell=False` (`shlex.split`) and zero LLM tokens (e.g., `"pytest -q"`, `"npm test"`, `"go test ./..."`). Preferred over LLM suggestions. |
-| `allow_suggested_test_cmd` | `boolean` | `false` | Opt-in to execute the Edit agent's `suggested_test_cmd` when `test_cmd` is empty. Disabled by default; when `true`, only allowlisted runners (`pytest`, `python3 -m unittest`, `python -m unittest`, `npm test`, `vitest`, `go test`, `cargo test`) without shell metacharacters are allowed. |
+| `test_cmd` | `string` | `""` | Explicit single test command run with `shell=False` (`shlex.split`) and zero LLM tokens (e.g., `"pytest -q"`, `"npm test"`, `"go test ./..."`). Unquoted shell operators (`&&`, `||`, `;`, `\|`, `>`, `<`, `&`) are rejected; use an explicit script for multi-step commands. Preferred over LLM suggestions. |
+| `allow_suggested_test_cmd` | `boolean` | `false` | **Opt-in (disabled by default):** execute the Edit agent's `suggested_test_cmd` when `test_cmd` is empty. Only allowlisted runners (`pytest`, `python3 -m unittest`, `npm test`, `vitest --run`, `go test`, `cargo test`) without shell metacharacters, dangerous runner flags, or `..` path traversal are permitted. |
 | `scope_hint` | `string` | `""` | Optional directories, files, or symbols to focus Search. |
 | `complexity` | `string` | `"auto"` | `"auto"` (starts Plan+Edit on `flash`, uses `pro` for Plan if Search flags `high` risk or >6 files), `"standard"` (always starts on `flash`), or `"high"` (`pro` Plan + `flash` Edit). |
 | `max_flash_retries` | `integer` | `0` | Cheap `flash` fix retries after a test failure before escalating to `pro` (`0` escalates to `pro` on first failure). |
 | `allow_edit` | `boolean` | `true` | Set `false` for a Search + Plan dry-run without editing files. |
 | `run_diff_review` | `boolean` | `true` | Runs a `flash_lite` sanity review of `git diff` when tests pass and diff is non-empty. |
+
+> **Security Warning (`allow_suggested_test_cmd` & `test_cmd`):**
+> - Prefer providing an explicit `test_cmd` rather than enabling `allow_suggested_test_cmd`. LLM-suggested commands come from untrusted model output; even with runner allowlisting, flag filtering, and path-traversal checks, only set `allow_suggested_test_cmd: true` in trusted repositories where executing project test files is safe.
+> - `test_cmd` executes a **single command** directly via `shell=False`. Chained shell operators (`&&`, `||`, `;`, `|`, redirects, or command substitution outside single quotes) are rejected — wrap multi-step test setups in an explicit script file (e.g., `"./scripts/run_tests.sh"`).
 
 ### Example `run_workflow` Call
 

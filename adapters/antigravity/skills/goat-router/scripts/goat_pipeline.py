@@ -62,12 +62,86 @@ REVIEW_SCHEMA = {
 ALLOWED_SUGGESTED_RUNNERS: tuple[tuple[str, ...], ...] = (
     ("pytest",),
     ("python3", "-m", "unittest"),
-    ("python", "-m", "unittest"),
     ("npm", "test"),
-    ("vitest",),
+    ("vitest", "--run"),
     ("go", "test"),
     ("cargo", "test"),
 )
+
+# Per-runner flag rules for LLM-suggested test commands:
+# - dangerous: flags that execute arbitrary binaries, shells, plugins, or config overrides
+# - allowed: safe read-only/filtering/formatting flags permitted after the runner prefix
+# - short_boolean: single-letter flags that may be bundled (e.g. -vv, -qx)
+# - normalize_double_dash: Go's flag package treats --flag identically to -flag
+RUNNER_FLAG_RULES: dict[tuple[str, ...], dict[str, object]] = {
+    ("pytest",): {
+        "dangerous": {
+            "-c", "--config", "-o", "--override-ini", "-p", "--rootdir",
+            "--confcutdir", "--import-mode", "--basetemp", "--pyargs", "--",
+        },
+        "allowed": {
+            "-q", "--quiet", "-v", "--verbose", "-k", "-x", "--exitfirst",
+            "-s", "--capture", "--tb", "--maxfail", "-m", "-r", "--lf",
+            "--last-failed", "--ff", "--failed-first", "--no-header",
+            "--no-summary", "--color", "--durations",
+        },
+        "short_boolean": {"q", "v", "x", "s"},
+        "normalize_double_dash": False,
+    },
+    ("python3", "-m", "unittest"): {
+        "dangerous": {"--"},
+        "allowed": {
+            "-v", "-f", "-b", "-c", "-k", "-s", "-t", "-p",
+            "--verbose", "--failfast", "--catch", "--locals", "--buffer",
+        },
+        "short_boolean": {"v", "f", "b", "c"},
+        "normalize_double_dash": False,
+    },
+    ("npm", "test"): {
+        "dangerous": {
+            "--script-shell", "--userconfig", "--globalconfig",
+            "--prefix", "--cache", "--",
+        },
+        "allowed": {"-s", "--silent", "-q", "--quiet"},
+        "short_boolean": {"s", "q"},
+        "normalize_double_dash": False,
+    },
+    ("vitest", "--run"): {
+        "dangerous": {
+            "--config", "-c", "--root", "-r", "--setupFiles",
+            "--globalSetup", "--environment", "--pool", "--poolOptions",
+            "--browser", "--",
+        },
+        "allowed": {
+            "-t", "--testNamePattern", "--silent", "--bail",
+            "--passWithNoTests", "--no-color",
+        },
+        "short_boolean": set(),
+        "normalize_double_dash": False,
+    },
+    ("go", "test"): {
+        "dangerous": {"-exec", "-toolexec", "-overlay", "--"},
+        "allowed": {
+            "-v", "-run", "-skip", "-count", "-race", "-short",
+            "-timeout", "-failfast", "-parallel", "-cpu", "-bench",
+            "-benchtime", "-benchmem", "-cover", "-json", "-p", "-tags",
+        },
+        "short_boolean": set(),
+        "normalize_double_dash": True,
+    },
+    ("cargo", "test"): {
+        "dangerous": {"--config", "--manifest-path", "--target-dir", "-Z", "--"},
+        "allowed": {
+            "-q", "--quiet", "-v", "--verbose", "--lib", "--bins",
+            "--tests", "--doc", "--workspace", "--all-targets",
+            "--no-fail-fast", "--no-run", "--test", "-p", "--package",
+            "--nocapture", "--exact", "--ignored", "--include-ignored",
+            "--test-threads", "--skip",
+        },
+        "short_boolean": {"q", "v"},
+        "normalize_double_dash": False,
+    },
+}
 
 DISALLOWED_SHELL_TOKENS: tuple[str, ...] = (
     "&&",
@@ -123,6 +197,93 @@ def run_argv(
     return proc.returncode, _truncate_output(proc.stdout, proc.stderr, max_chars)
 
 
+def _has_path_traversal(value: str) -> bool:
+    """Return True if value contains a '..' path segment (allows Go './...')."""
+    normalized = value.replace("\\", "/")
+    return any(segment == ".." for segment in normalized.split("/"))
+
+
+def _find_unsupported_shell_syntax(cmd: str) -> str | None:
+    """Detect unquoted shell operators or command substitution outside single quotes."""
+    if "\x00" in cmd:
+        return "\\x00"
+
+    in_single = False
+    in_double = False
+    i = 0
+    length = len(cmd)
+
+    while i < length:
+        ch = cmd[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+
+        if in_double:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            elif ch == "`":
+                return "`"
+            elif cmd.startswith("$(", i):
+                return "$("
+            i += 1
+            continue
+
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch in ("\n", "\r"):
+            return repr(ch)
+        elif ch == "`":
+            return "`"
+        elif cmd.startswith("$(", i):
+            return "$("
+        elif cmd.startswith("&&", i):
+            return "&&"
+        elif cmd.startswith("||", i):
+            return "||"
+        elif cmd.startswith(">>", i):
+            return ">>"
+        elif cmd.startswith("<<", i):
+            return "<<"
+        elif ch in (";", "|", ">", "<", "&"):
+            return ch
+        i += 1
+
+    return None
+
+
+def validate_explicit_test_cmd(cmd: str) -> list[str]:
+    """Validate an explicit command string for single-command shell=False execution."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        raise ValueError("Empty command")
+
+    bad_op = _find_unsupported_shell_syntax(cmd)
+    if bad_op is not None:
+        raise ValueError(
+            f"Unsupported shell operator {bad_op!r} in test_cmd: shell=False runs a single "
+            "command only; use an explicit script for multi-step commands"
+        )
+
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as exc:
+        raise ValueError(f"Invalid command syntax: {exc}") from exc
+
+    if not argv or not argv[0]:
+        raise ValueError("Empty command")
+    return argv
+
+
 def run_shell(
     cmd: str | Sequence[str],
     timeout: int = 180,
@@ -131,16 +292,64 @@ def run_shell(
     """Execute a command string or argv sequence with shell=False and return (returncode, tail_output)."""
     if isinstance(cmd, str):
         try:
-            argv = shlex.split(cmd)
+            argv = validate_explicit_test_cmd(cmd)
         except ValueError as exc:
-            return 2, f"Invalid command syntax: {exc}"
+            return 2, str(exc)
     else:
         argv = list(cmd)
     return run_argv(argv, timeout=timeout, max_chars=max_chars)
 
 
+def _validate_runner_arg(runner: tuple[str, ...], arg: str) -> None:
+    """Validate a single argument following an allowlisted suggested runner prefix."""
+    if _has_path_traversal(arg):
+        raise ValueError(f"Path traversal '..' is not allowed in suggested test command: {arg!r}")
+
+    if not arg.startswith("-"):
+        return
+
+    rules = RUNNER_FLAG_RULES[runner]
+    dangerous: set[str] = rules["dangerous"]  # type: ignore[assignment]
+    allowed: set[str] = rules["allowed"]  # type: ignore[assignment]
+    short_boolean: set[str] = rules["short_boolean"]  # type: ignore[assignment]
+    normalize_double_dash: bool = bool(rules["normalize_double_dash"])
+
+    head, sep, val = arg.partition("=")
+    if sep and _has_path_traversal(val):
+        raise ValueError(f"Path traversal '..' is not allowed in suggested test command: {arg!r}")
+
+    if arg == "--":
+        raise ValueError(f"Flag '--' is not allowed for suggested runner {' '.join(runner)!r}")
+
+    normalized_head = head
+    if normalize_double_dash and head.startswith("--"):
+        normalized_head = "-" + head[2:]
+
+    if normalized_head in dangerous or head in dangerous:
+        raise ValueError(
+            f"Disallowed flag {head!r} for suggested runner {' '.join(runner)!r}"
+        )
+
+    if normalized_head in allowed:
+        return
+
+    # Catch attached short-flag forms like -cevil.ini, -Zunstable, or bundled -qc.
+    if head.startswith("-") and not head.startswith("--") and len(head) > 2:
+        short_prefix = head[:2]
+        if short_prefix in dangerous:
+            raise ValueError(
+                f"Disallowed flag {short_prefix!r} in {arg!r} for suggested runner {' '.join(runner)!r}"
+            )
+        if not sep and short_boolean and all(ch in short_boolean for ch in head[1:]):
+            return
+
+    raise ValueError(
+        f"Unsupported or unknown flag {head!r} for suggested runner {' '.join(runner)!r}"
+    )
+
+
 def validate_suggested_test_cmd(cmd: str) -> list[str]:
-    """Validate an LLM-suggested test command against shell metacharacters and the runner allowlist."""
+    """Validate an LLM-suggested test command against shell metacharacters, allowlist, and flags."""
     if not isinstance(cmd, str) or not cmd.strip():
         raise ValueError("Suggested test command must be a non-empty string")
 
@@ -157,8 +366,15 @@ def validate_suggested_test_cmd(cmd: str) -> list[str]:
         raise ValueError("Suggested test command is empty after parsing")
 
     tokens = tuple(argv)
-    if not any(tokens[: len(prefix)] == prefix for prefix in ALLOWED_SUGGESTED_RUNNERS):
+    matched_prefix = next(
+        (prefix for prefix in ALLOWED_SUGGESTED_RUNNERS if tokens[: len(prefix)] == prefix),
+        None,
+    )
+    if matched_prefix is None:
         raise ValueError(f"Suggested test runner is not in allowlist: {argv[0]!r}")
+
+    for arg in argv[len(matched_prefix) :]:
+        _validate_runner_arg(matched_prefix, arg)
 
     return argv
 
@@ -171,6 +387,7 @@ def resolve_test_cmd(
     """Choose the test command to run, preferring explicit test_cmd and gating LLM suggestions."""
     explicit = test_cmd.strip() if isinstance(test_cmd, str) else ""
     if explicit:
+        validate_explicit_test_cmd(explicit)
         return explicit, None
 
     suggested = suggested_test_cmd.strip() if isinstance(suggested_test_cmd, str) else ""
@@ -210,6 +427,8 @@ async def run_pipeline(
         raise ValueError("args.task is required")
 
     test_cmd = str(cfg.get("test_cmd", "")).strip()
+    if test_cmd:
+        validate_explicit_test_cmd(test_cmd)
     allow_suggested_test_cmd = cfg.get("allow_suggested_test_cmd", False) is True
     scope_hint = str(cfg.get("scope_hint", "")).strip()
     complexity = str(cfg.get("complexity", "auto")).strip().lower()
@@ -402,12 +621,17 @@ async def run_pipeline(
     elif run_diff_review and diff_out.strip():
         trace["models_used"]["review"] = "flash_lite"
         log_callable("Running lightweight Flash-Lite sanity review on git diff")
+        test_status_note = (
+            "tests already passed in Phase 4"
+            if effective_test_cmd
+            else "no automated tests were run in Phase 4"
+        )
         review_res = await agent_callable(
             (
                 f"Review this git diff against the task for obvious bugs, regressions, "
                 f"or missing edge cases. Be concise.\n"
                 f"Static diff review ONLY: do NOT run any shell commands, tests, builds, or linters "
-                f"(tests already passed in Phase 4). {no_bg_guard}{workdir_guard}\n\n"
+                f"({test_status_note}). {no_bg_guard}{workdir_guard}\n\n"
                 f"Task: {task}\n\nDiff:\n{diff_out}"
             ),
             type_name="research",

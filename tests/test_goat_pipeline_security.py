@@ -67,17 +67,32 @@ class TestGoatPipelineImportAndValidation(unittest.TestCase):
         allowed_cases = [
             ("pytest", ["pytest"]),
             ("pytest -q tests/test_ok.py", ["pytest", "-q", "tests/test_ok.py"]),
+            (
+                'pytest -v -k "a and b" -x --tb=short --maxfail=1 tests/test_ok.py',
+                ["pytest", "-v", "-k", "a and b", "-x", "--tb=short", "--maxfail=1", "tests/test_ok.py"],
+            ),
             ("python3 -m unittest", ["python3", "-m", "unittest"]),
             (
                 "python3 -m unittest discover -s tests -v",
                 ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
             ),
-            ("python -m unittest", ["python", "-m", "unittest"]),
+            (
+                "python3 -m unittest -v -f -b -c -k foo --verbose --failfast --catch --locals --buffer",
+                [
+                    "python3", "-m", "unittest", "-v", "-f", "-b", "-c", "-k", "foo",
+                    "--verbose", "--failfast", "--catch", "--locals", "--buffer",
+                ],
+            ),
             ("npm test", ["npm", "test"]),
-            ("vitest", ["vitest"]),
             ("vitest --run", ["vitest", "--run"]),
+            (
+                'vitest --run tests/foo.test.ts -t "works"',
+                ["vitest", "--run", "tests/foo.test.ts", "-t", "works"],
+            ),
             ("go test ./...", ["go", "test", "./..."]),
+            ("go test -v -run TestFoo ./...", ["go", "test", "-v", "-run", "TestFoo", "./..."]),
             ("cargo test", ["cargo", "test"]),
+            ("cargo test --lib", ["cargo", "test", "--lib"]),
         ]
         for raw, expected_argv in allowed_cases:
             with self.subTest(cmd=raw):
@@ -87,6 +102,84 @@ class TestGoatPipelineImportAndValidation(unittest.TestCase):
                 )
                 self.assertEqual(resolved, raw)
                 self.assertIsNone(notice)
+
+    def test_removed_runners_rejected_for_suggested_but_allowed_explicit(self) -> None:
+        for legacy_cmd in ("vitest", "vitest watch", "python -m unittest"):
+            with self.subTest(cmd=legacy_cmd):
+                with self.assertRaises(ValueError):
+                    goat_pipeline.validate_suggested_test_cmd(legacy_cmd)
+                resolved, notice = goat_pipeline.resolve_test_cmd(
+                    "", legacy_cmd, allow_suggested_test_cmd=True
+                )
+                self.assertEqual(resolved, "")
+                self.assertIsNotNone(notice)
+
+                explicit, explicit_notice = goat_pipeline.resolve_test_cmd(legacy_cmd)
+                self.assertEqual(explicit, legacy_cmd)
+                self.assertIsNone(explicit_notice)
+
+    def test_dangerous_runner_options_and_path_traversal_rejected(self) -> None:
+        dangerous_cases = [
+            "go test -exec sh ./...",
+            "go test -exec=sh ./...",
+            "go test --exec=sh ./...",
+            "go test -toolexec evil ./...",
+            "go test -overlay=evil.json ./...",
+            "pytest -c evil.ini",
+            "pytest -cevil.ini",
+            "pytest --config evil.ini",
+            "pytest --config=evil.ini",
+            "pytest -o addopts=--version",
+            "pytest --override-ini=addopts=--version",
+            "pytest -p evil_plugin",
+            "pytest --rootdir=/tmp",
+            "pytest --confcutdir=/tmp",
+            "pytest --import-mode=importlib",
+            "pytest --basetemp=/tmp/evil",
+            "pytest --pyargs evil",
+            "pytest --unknown-flag",
+            "pytest -qc",
+            "vitest --run --config evil.js",
+            "vitest --run --config=evil.js",
+            "vitest --run -c evil.js",
+            "vitest --run -c=evil.js",
+            "vitest --run --root /tmp",
+            "vitest --run -r /tmp",
+            "vitest --run --setupFiles=evil.js",
+            "vitest --run --globalSetup=evil.js",
+            "vitest --run --environment=jsdom",
+            "vitest --run --pool=forks",
+            "vitest --run --poolOptions=x",
+            "vitest --run --browser",
+            "cargo test --config evil.toml",
+            "cargo test --config=evil.toml",
+            "cargo test --manifest-path=/tmp/Cargo.toml",
+            "cargo test --target-dir=/tmp/target",
+            "cargo test -Z unstable-options",
+            "cargo test -Zunstable-options",
+            "npm test --script-shell=/bin/sh",
+            "npm test --script-shell /bin/sh",
+            "npm test --userconfig=/tmp/.npmrc",
+            "npm test --globalconfig=/tmp/.npmrc",
+            "npm test --prefix=/tmp",
+            "npm test --cache=/tmp",
+            "npm test -- --evil",
+            "python3 -m unittest --evil",
+            "python3 -m unittest -x",
+            "python3 -m unittest discover -s ../other",
+            "pytest ../evil/test_a.py",
+            "pytest tests/../../evil.py",
+            "go test ./../...",
+        ]
+        for bad_cmd in dangerous_cases:
+            with self.subTest(cmd=bad_cmd):
+                with self.assertRaises(ValueError):
+                    goat_pipeline.validate_suggested_test_cmd(bad_cmd)
+                resolved, notice = goat_pipeline.resolve_test_cmd(
+                    "", bad_cmd, allow_suggested_test_cmd=True
+                )
+                self.assertEqual(resolved, "")
+                self.assertIsNotNone(notice)
 
     def test_malicious_suggested_commands_rejected_even_when_opted_in(self) -> None:
         malicious_cases = [
@@ -169,6 +262,106 @@ class TestRunShellAndArgv(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("Invalid command syntax", out)
 
+    @patch.object(goat_pipeline.subprocess, "run")
+    def test_explicit_shell_operators_rejected_without_running_subprocess(
+        self, mock_run: MagicMock
+    ) -> None:
+        unsafe_cmds = [
+            "true && false",
+            "pytest || false",
+            "pytest ; whoami",
+            "pytest | cat",
+            "pytest > /tmp/out",
+            "pytest >> /tmp/out",
+            "pytest < /tmp/in",
+            "pytest &",
+            "pytest $(whoami)",
+            'pytest "$(whoami)"',
+            "pytest `id`",
+            'pytest "`id`"',
+            "pytest\nwhoami",
+        ]
+        for bad_cmd in unsafe_cmds:
+            with self.subTest(cmd=bad_cmd):
+                rc, out = goat_pipeline.run_shell(bad_cmd)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(rc, 2)
+                self.assertIn("single command", out)
+                with self.assertRaises(ValueError):
+                    goat_pipeline.resolve_test_cmd(bad_cmd)
+        mock_run.assert_not_called()
+
+    @patch.object(goat_pipeline.subprocess, "run")
+    def test_explicit_quoted_operators_remain_supported(self, mock_run: MagicMock) -> None:
+        quoted_cases = [
+            ('pytest -k "a and b"', ["pytest", "-k", "a and b"]),
+            ("python3 -c \"print('a && b')\"", ["python3", "-c", "print('a && b')"]),
+            ("python3 -c 'print(\"$(whoami)\")'", ["python3", "-c", 'print("$(whoami)")']),
+            ('python3 -c "import sys; sys.exit(0)"', ["python3", "-c", "import sys; sys.exit(0)"]),
+        ]
+        for cmd_str, expected_argv in quoted_cases:
+            with self.subTest(cmd=cmd_str):
+                mock_run.reset_mock()
+                mock_run.return_value = subprocess.CompletedProcess(
+                    args=expected_argv, returncode=0, stdout="ok", stderr=""
+                )
+                resolved, notice = goat_pipeline.resolve_test_cmd(cmd_str)
+                self.assertEqual(resolved, cmd_str)
+                self.assertIsNone(notice)
+
+                rc, out = goat_pipeline.run_shell(cmd_str)
+                self.assertEqual((rc, out), (0, "ok"))
+                mock_run.assert_called_once()
+                self.assertEqual(mock_run.call_args.args[0], expected_argv)
+                self.assertFalse(mock_run.call_args.kwargs["shell"])
+
+
+def _make_stub_agent(
+    suggested_test_cmd: str,
+    captured_prompts: list[tuple[str, str]] | None = None,
+):
+    """Build a stub agent callable capturing role prompts for run_pipeline tests."""
+
+    class StubWorker:
+        def __init__(self) -> None:
+            self.turns = 0
+
+        async def __call__(self, prompt: str, schema: dict) -> dict:
+            self.turns += 1
+            if self.turns == 1:
+                return {
+                    "steps": ["step 1"],
+                    "target_files": ["foo.py"],
+                    "verification_notes": "ok",
+                }
+            return {
+                "changed_files": ["foo.py"],
+                "summary": "updated foo",
+                "suggested_test_cmd": suggested_test_cmd,
+            }
+
+    def stub_agent(prompt=None, **kwargs):
+        role = kwargs.get("role", "")
+        if captured_prompts is not None and prompt is not None:
+            captured_prompts.append((role, prompt))
+        if "schema" in kwargs:
+
+            async def _run():
+                if "Diff Sanity Review" in role:
+                    return {"verdict": "ok", "findings": []}
+                return {
+                    "files": ["foo.py"],
+                    "key_symbols": ["foo"],
+                    "summary": "found foo",
+                    "estimated_risk": "low",
+                    "risk_reason": "small",
+                }
+
+            return _run()
+        return StubWorker()
+
+    return stub_agent
+
 
 class TestPipelineExecutionSecurity(unittest.TestCase):
     @patch.object(goat_pipeline.subprocess, "run")
@@ -182,44 +375,12 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             stderr="",
         )
 
-        class StubWorker:
-            def __init__(self) -> None:
-                self.turns = 0
-
-            async def __call__(self, prompt: str, schema: dict) -> dict:
-                self.turns += 1
-                if self.turns == 1:
-                    return {
-                        "steps": ["step 1"],
-                        "target_files": ["foo.py"],
-                        "verification_notes": "ok",
-                    }
-                return {
-                    "changed_files": ["foo.py"],
-                    "summary": "updated foo",
-                    "suggested_test_cmd": "pytest; rm -rf /",
-                }
-
-        def stub_agent(prompt=None, **kwargs):
-            if "schema" in kwargs:
-                async def _run():
-                    return {
-                        "files": ["foo.py"],
-                        "key_symbols": ["foo"],
-                        "summary": "found foo",
-                        "estimated_risk": "low",
-                        "risk_reason": "small",
-                    }
-
-                return _run()
-            return StubWorker()
-
         logs: list[str] = []
         with redirect_stdout(io.StringIO()):
             report = asyncio.run(
                 goat_pipeline.run_pipeline(
                     workflow_args={"task": "Update foo"},
-                    agent_fn=stub_agent,
+                    agent_fn=_make_stub_agent("pytest; rm -rf /"),
                     phase_fn=lambda _name: None,
                     log_fn=logs.append,
                 )
@@ -237,6 +398,116 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
         )
         for call in mock_run.call_args_list:
             self.assertFalse(call.kwargs["shell"])
+
+    @patch.object(goat_pipeline.subprocess, "run")
+    def test_pipeline_explicit_test_cmd_overrides_malicious_suggested_and_reviews_passed_tests(
+        self, mock_run: MagicMock
+    ) -> None:
+        def fake_subprocess_run(argv, **kwargs):
+            if argv == ["git", "diff"]:
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0, stdout="diff --git a/foo.py b/foo.py\n+x = 1", stderr=""
+                )
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout="Ran 3 tests", stderr="")
+
+        mock_run.side_effect = fake_subprocess_run
+        prompts: list[tuple[str, str]] = []
+
+        with redirect_stdout(io.StringIO()):
+            report = asyncio.run(
+                goat_pipeline.run_pipeline(
+                    workflow_args={
+                        "task": "Update foo",
+                        "test_cmd": "python3 -m unittest discover -s tests",
+                        "allow_suggested_test_cmd": True,
+                    },
+                    agent_fn=_make_stub_agent("pytest; rm -rf /", captured_prompts=prompts),
+                    phase_fn=lambda _name: None,
+                    log_fn=lambda _msg: None,
+                )
+            )
+
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["test"]["command"], "python3 -m unittest discover -s tests")
+        self.assertEqual(report["test"]["exit_code"], 0)
+        self.assertEqual(
+            [c.args[0] for c in mock_run.call_args_list],
+            [
+                ["python3", "-m", "unittest", "discover", "-s", "tests"],
+                ["git", "diff"],
+            ],
+        )
+        for call in mock_run.call_args_list:
+            self.assertFalse(call.kwargs["shell"])
+
+        review_prompts = [p for role, p in prompts if "Diff Sanity Review" in role]
+        self.assertEqual(len(review_prompts), 1)
+        self.assertIn("tests already passed in Phase 4", review_prompts[0])
+
+    @patch.object(goat_pipeline.subprocess, "run")
+    def test_pipeline_allowed_suggested_test_cmd_executes_when_opted_in(
+        self, mock_run: MagicMock
+    ) -> None:
+        def fake_subprocess_run(argv, **kwargs):
+            if argv == ["git", "diff"]:
+                return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout="1 passed", stderr="")
+
+        mock_run.side_effect = fake_subprocess_run
+
+        with redirect_stdout(io.StringIO()):
+            report = asyncio.run(
+                goat_pipeline.run_pipeline(
+                    workflow_args={
+                        "task": "Update foo",
+                        "allow_suggested_test_cmd": True,
+                    },
+                    agent_fn=_make_stub_agent("pytest -q tests/test_ok.py"),
+                    phase_fn=lambda _name: None,
+                    log_fn=lambda _msg: None,
+                )
+            )
+
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["test"]["command"], "pytest -q tests/test_ok.py")
+        self.assertEqual(report["test"]["exit_code"], 0)
+        self.assertEqual(
+            [c.args[0] for c in mock_run.call_args_list],
+            [
+                ["pytest", "-q", "tests/test_ok.py"],
+                ["git", "diff"],
+            ],
+        )
+        for call in mock_run.call_args_list:
+            self.assertFalse(call.kwargs["shell"])
+
+    @patch.object(goat_pipeline.subprocess, "run")
+    def test_pipeline_diff_review_notes_tests_skipped_when_no_test_cmd(
+        self, mock_run: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["git", "diff"],
+            returncode=0,
+            stdout="diff --git a/foo.py b/foo.py\n+x = 1",
+            stderr="",
+        )
+        prompts: list[tuple[str, str]] = []
+
+        with redirect_stdout(io.StringIO()):
+            report = asyncio.run(
+                goat_pipeline.run_pipeline(
+                    workflow_args={"task": "Update foo"},
+                    agent_fn=_make_stub_agent("pytest -q", captured_prompts=prompts),
+                    phase_fn=lambda _name: None,
+                    log_fn=lambda _msg: None,
+                )
+            )
+
+        self.assertEqual(report["test"]["command"], "")
+        review_prompts = [p for role, p in prompts if "Diff Sanity Review" in role]
+        self.assertEqual(len(review_prompts), 1)
+        self.assertIn("no automated tests were run in Phase 4", review_prompts[0])
+        self.assertNotIn("tests already passed in Phase 4", review_prompts[0])
 
 
 if __name__ == "__main__":
