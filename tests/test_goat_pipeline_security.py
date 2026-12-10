@@ -516,5 +516,251 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
         self.assertNotIn("tests already passed in Phase 4", review_prompts[0])
 
 
+class TestSecretRedaction(unittest.TestCase):
+    FAKE_BEARER = "eyJhbGciOiJIUzI1NiJ9.fakePayload123.sig_ABC"
+    FAKE_SK_UNDER = "sk_test_FakeStripeSecret123456"
+    FAKE_SK_DASH = "sk-proj-FakeOpenAISecret123456"
+    FAKE_GHP = "ghp_FakeGitHubToken1234567890"
+    FAKE_GHO = "gho_FakeOAuthToken1234567890"
+    FAKE_GHU = "ghu_FakeUserToken12345678901"
+    FAKE_GHS = "ghs_FakeServerToken123456789"
+    FAKE_GHR = "ghr_FakeRefreshToken12345678"
+    FAKE_GH_PAT = "github_pat_FakeFineGrainedToken_123456"
+    FAKE_AIZA = "AIzaSyFakeGoogleApiKey_0123456789"
+    FAKE_AKIA = "AKIAFAKEKEY123456789"
+    FAKE_PEM = (
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n"
+        "-----END PRIVATE KEY-----"
+    )
+    FAKE_RSA_PEM = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEowIBAAKCAQEAfakeRsaBodyLineHere123456\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+
+    def test_redact_secrets_redacts_common_patterns_and_preserves_normal_text(self) -> None:
+        raw = (
+            f"Authorization: Bearer {self.FAKE_BEARER}\n"
+            f"STRIPE_KEY={self.FAKE_SK_UNDER}\n"
+            f"OPENAI_KEY={self.FAKE_SK_DASH}\n"
+            f"GH_TOKENS={self.FAKE_GHP} {self.FAKE_GHO} {self.FAKE_GHU} "
+            f"{self.FAKE_GHS} {self.FAKE_GHR} {self.FAKE_GH_PAT}\n"
+            f"GOOGLE_KEY={self.FAKE_AIZA}\n"
+            f"AWS_KEY={self.FAKE_AKIA}\n"
+            f"{self.FAKE_PEM}\n"
+            f"{self.FAKE_RSA_PEM}\n"
+            "Ran 12 tests in 0.04s\n"
+            "disk_usage_summary = compute_task_description_here()\n"
+        )
+        redacted = goat_pipeline.redact_secrets(raw)
+
+        for secret in (
+            self.FAKE_BEARER,
+            self.FAKE_SK_UNDER,
+            self.FAKE_SK_DASH,
+            self.FAKE_GHP,
+            self.FAKE_GHO,
+            self.FAKE_GHU,
+            self.FAKE_GHS,
+            self.FAKE_GHR,
+            self.FAKE_GH_PAT,
+            self.FAKE_AIZA,
+            self.FAKE_AKIA,
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj",
+            "MIIEowIBAAKCAQEAfakeRsaBodyLineHere123456",
+        ):
+            self.assertNotIn(secret, redacted)
+
+        self.assertIn("Authorization: Bearer [REDACTED]", redacted)
+        self.assertIn("STRIPE_KEY=[REDACTED]", redacted)
+        self.assertIn("OPENAI_KEY=[REDACTED]", redacted)
+        self.assertIn("GOOGLE_KEY=[REDACTED]", redacted)
+        self.assertIn("AWS_KEY=[REDACTED]", redacted)
+        self.assertEqual(redacted.count("[REDACTED_PRIVATE_KEY]"), 2)
+        self.assertIn("Ran 12 tests in 0.04s", redacted)
+        self.assertIn("disk_usage_summary = compute_task_description_here()", redacted)
+        self.assertEqual(goat_pipeline.redact_secrets(""), "")
+
+    def _run_pipeline_with_secrets(
+        self,
+        *,
+        subprocess_side_effect,
+        diff_output: str,
+        max_flash_retries: int,
+    ) -> tuple[dict, str, list[str], list[dict]]:
+        worker_prompts: list[str] = []
+        agent_calls: list[dict] = []
+
+        class StubWorker:
+            async def __call__(self, prompt: str, schema: dict) -> dict:
+                worker_prompts.append(prompt)
+                if schema is goat_pipeline.PLAN_SCHEMA:
+                    return {
+                        "steps": ["step 1"],
+                        "target_files": ["app.py"],
+                        "verification_notes": "run pytest",
+                    }
+                return {
+                    "changed_files": ["app.py"],
+                    "summary": "updated app",
+                    "suggested_test_cmd": "",
+                }
+
+        def stub_agent(prompt=None, **kwargs):
+            agent_calls.append({"prompt": prompt, "kwargs": kwargs})
+            schema = kwargs.get("schema")
+            if schema is None:
+                return StubWorker()
+
+            async def _run():
+                if schema is goat_pipeline.SEARCH_SCHEMA:
+                    return {
+                        "files": ["app.py"],
+                        "key_symbols": ["main"],
+                        "summary": "found app",
+                        "estimated_risk": "low",
+                        "risk_reason": "small",
+                    }
+                if schema is goat_pipeline.FIX_SCHEMA:
+                    return {
+                        "root_cause": "fixed",
+                        "changed_files": ["app.py"],
+                        "fix_summary": "patched",
+                    }
+                if schema is goat_pipeline.REVIEW_SCHEMA:
+                    return {"verdict": "ok", "findings": []}
+                raise AssertionError(f"Unexpected schema: {schema}")
+
+            return _run()
+
+        stdout_buf = io.StringIO()
+        with (
+            patch.object(goat_pipeline.subprocess, "run", side_effect=subprocess_side_effect),
+            patch.object(goat_pipeline, "collect_git_diff", return_value=diff_output),
+            redirect_stdout(stdout_buf),
+        ):
+            report = asyncio.run(
+                goat_pipeline.run_pipeline(
+                    workflow_args={
+                        "task": "Fix auth helper",
+                        "test_cmd": "pytest -q",
+                        "max_flash_retries": max_flash_retries,
+                    },
+                    agent_fn=stub_agent,
+                    phase_fn=lambda _name: None,
+                    log_fn=lambda _msg: None,
+                )
+            )
+        return report, stdout_buf.getvalue(), worker_prompts, agent_calls
+
+    def test_run_pipeline_redacts_secrets_in_retry_escalation_review_and_report(self) -> None:
+        all_secrets = (
+            self.FAKE_BEARER,
+            self.FAKE_SK_UNDER,
+            self.FAKE_GHP,
+            self.FAKE_AIZA,
+            self.FAKE_AKIA,
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj",
+        )
+        noisy_stdout = (
+            f"FAILED test_auth - Bearer {self.FAKE_BEARER} "
+            f"stripe={self.FAKE_SK_UNDER} gh={self.FAKE_GHP}\n"
+            "AssertionError: expected 200"
+        )
+        noisy_stderr = (
+            f"google={self.FAKE_AIZA} aws={self.FAKE_AKIA}\n"
+            f"{self.FAKE_PEM}"
+        )
+        noisy_diff = (
+            "diff --git a/app.py b/app.py\n"
+            f"+TOKEN = '{self.FAKE_GHP}'\n"
+            f"+API_KEY = '{self.FAKE_AIZA}'\n"
+            f"+AWS_ID = '{self.FAKE_AKIA}'\n"
+            f"+BEARER = 'Bearer {self.FAKE_BEARER}'\n"
+            f"+STRIPE = '{self.FAKE_SK_UNDER}'\n"
+            f"+KEY = '''{self.FAKE_PEM}'''\n"
+        )
+
+        # Case 1: Initial test fails -> Flash retry prompt -> Pro escalation prompt -> final report
+        report_esc, stdout_esc, worker_prompts_esc, agent_calls_esc = (
+            self._run_pipeline_with_secrets(
+                subprocess_side_effect=[
+                    subprocess.CompletedProcess(
+                        args=["pytest", "-q"],
+                        returncode=1,
+                        stdout=noisy_stdout,
+                        stderr=noisy_stderr,
+                    ),
+                    subprocess.CompletedProcess(
+                        args=["pytest", "-q"],
+                        returncode=1,
+                        stdout=noisy_stdout,
+                        stderr=noisy_stderr,
+                    ),
+                    subprocess.CompletedProcess(
+                        args=["pytest", "-q"],
+                        returncode=0,
+                        stdout=f"PASSED with header Bearer {self.FAKE_BEARER}",
+                        stderr=f"cleanup key {self.FAKE_AKIA}",
+                    ),
+                ],
+                diff_output=noisy_diff,
+                max_flash_retries=1,
+            )
+        )
+
+        retry_prompts = [p for p in worker_prompts_esc if "Test `pytest -q` failed:" in p]
+        self.assertEqual(len(retry_prompts), 1)
+        pro_prompts = [
+            c["prompt"]
+            for c in agent_calls_esc
+            if c["kwargs"].get("schema") is goat_pipeline.FIX_SCHEMA
+        ]
+        self.assertEqual(len(pro_prompts), 1)
+
+        for secret in all_secrets:
+            self.assertNotIn(secret, retry_prompts[0])
+            self.assertNotIn(secret, pro_prompts[0])
+            self.assertNotIn(secret, report_esc["test"]["output_tail"])
+            self.assertNotIn(secret, stdout_esc)
+
+        self.assertIn("Bearer [REDACTED]", retry_prompts[0])
+        self.assertIn("[REDACTED_PRIVATE_KEY]", retry_prompts[0])
+        self.assertIn("AssertionError: expected 200", retry_prompts[0])
+        self.assertIn("Bearer [REDACTED]", pro_prompts[0])
+        self.assertIn("[REDACTED_PRIVATE_KEY]", pro_prompts[0])
+        self.assertIn("Bearer [REDACTED]", report_esc["test"]["output_tail"])
+
+        # Case 2: Test passes -> Flash-Lite sanity review prompt + final report
+        report_rev, stdout_rev, _, agent_calls_rev = self._run_pipeline_with_secrets(
+            subprocess_side_effect=[
+                subprocess.CompletedProcess(
+                    args=["pytest", "-q"],
+                    returncode=0,
+                    stdout=noisy_stdout,
+                    stderr=noisy_stderr,
+                )
+            ],
+            diff_output=noisy_diff,
+            max_flash_retries=0,
+        )
+        review_prompts = [
+            c["prompt"]
+            for c in agent_calls_rev
+            if c["kwargs"].get("schema") is goat_pipeline.REVIEW_SCHEMA
+        ]
+        self.assertEqual(len(review_prompts), 1)
+
+        for secret in all_secrets:
+            self.assertNotIn(secret, review_prompts[0])
+            self.assertNotIn(secret, report_rev["test"]["output_tail"])
+            self.assertNotIn(secret, stdout_rev)
+
+        self.assertIn("Bearer [REDACTED]", review_prompts[0])
+        self.assertIn("[REDACTED_PRIVATE_KEY]", review_prompts[0])
+        self.assertIn("diff --git a/app.py b/app.py", review_prompts[0])
+
+
 if __name__ == "__main__":
     unittest.main()
