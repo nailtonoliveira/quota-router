@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "pt-BR"
+
+reviews:
+  profile: "assertive"
+  high_level_summary: true
+  request_changes_workflow: false
+  collapse_walkthrough: false
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    base_branches:
+      - "main"
+    ignore_title_keywords:
+      - "[WIP]"
+      - "WIP:"
+      - "DO NOT MERGE"
+
+  path_filters:
+    - "!**/.git/**"
+    - "!**/__pycache__/**"
+    - "!**/*.pyc"
+    - "!docs/**"
+    - "!dist/**"
+    - "!build/**"
+
+  path_instructions:
+    - path: "**/*.py"
+      instructions: |
+        - Runtime scripts must use Python 3.10+ standard library only. Flag any new external runtime dependency unless explicitly justified in the PR description.
+        - Flag command injection risks: never execute LLM-generated strings via `subprocess(..., shell=True)` without strict opt-in validation and allowlisting.
+        - Flag secret leakage risks: command outputs and git diffs sent to LLM prompts must redact common secret/token patterns.
+        - Require unit tests under `tests/` for every behavioral change or security fix.
+
+    - path: "**/*.sh"
+      instructions: |
+        - Enforce strict Bash mode (`set -euo pipefail`) and ShellCheck compliance.
+        - Verify file edits are idempotent, safe against backreference bugs in regex replacements, check prerequisites (Python >= 3.10), and support safe rollback/uninstall.
+
+    - path: "**/*.json"
+      instructions: |
+        - Validate strict JSON syntax and check that no secrets, tokens, or machine-specific paths are hardcoded.
+
+    - path: "**/SKILL.md"
+      instructions: |
+        - Validate YAML frontmatter (`name`, `description`) and Agent Skills specification compliance.
+        - For skills packaged for Agensi.io (or marked as standalone/Lite), strictly reject any external URLs (including GitHub links), installer references, or unresolved `{{PLUGIN_DIR}}` placeholders.
+
+    - path: "LICENSE"
+      instructions: |
+        - The MIT license is a final project decision. Flag any license change or unauthorized modification immediately.
+
+    - path: ".github/workflows/**"
+      instructions: |
+        - Verify every third-party GitHub Action is pinned to a full 40-character commit SHA.
+        - Verify explicit minimal `permissions:` (`contents: read` by default).
+        - Reject `pull_request_target` running untrusted fork code and reject secrets exposed to untrusted PR workflows.
+
+chat:
+  auto_reply: true
