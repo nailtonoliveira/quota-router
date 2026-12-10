@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  lint-and-validate:
+    name: Lint, ShellCheck, JSON & Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: python -m pip install --disable-pip-version-check ruff==0.17.6
+
+      - name: Run ruff lint
+        run: |
+          ruff check . \
+            --select E,F,W,B,I,UP \
+            --ignore E501 \
+            --per-file-ignores "adapters/antigravity/skills/goat-router/scripts/goat_pipeline.py:F821" \
+            --per-file-ignores "adapters/antigravity/skills/goat-router/scripts/goat_pipeline.py:F704"
+
+      - name: Validate install.sh syntax and ShellCheck
+        run: |
+          bash -n install.sh
+          shellcheck install.sh
+
+      - name: Validate JSON files
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(".")
+          json_files = sorted(
+              p for p in root.rglob("*.json")
+              if ".git" not in p.parts
+          )
+          if not json_files:
+              print("No JSON files found.")
+              sys.exit(0)
+
+          for path in json_files:
+              with path.open("r", encoding="utf-8") as fh:
+                  json.load(fh)
+              print(f"OK: {path}")
+          PY
+
+      - name: Smoke test installer (--all --dry-run)
+        run: |
+          chmod +x install.sh
+          ./install.sh --all --dry-run
+
+  security:
+    name: Security (Bandit & Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (full history for Gitleaks)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install bandit
+        run: python -m pip install --disable-pip-version-check bandit==1.9.4
+
+      - name: Run Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Bandit SAST (medium/high severity)
+        run: bandit -r adapters/ -ll -ii
+
+  dco:
+    name: DCO Sign-off Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify Signed-off-by trailer on all PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          revs = subprocess.check_output(
+              ["git", "rev-list", "--no-merges", f"{base_sha}..{head_sha}"],
+              text=True,
+          ).splitlines()
+
+          dco_re = re.compile(r"^Signed-off-by:\s+.+\s+<[^>\s]+@[^>\s]+>\s*$", re.MULTILINE)
+          missing = []
+
+          for sha in revs:
+              msg = subprocess.check_output(
+                  ["git", "show", "-s", "--format=%B", sha],
+                  text=True,
+              )
+              if not dco_re.search(msg):
+                  subject = msg.splitlines()[0] if msg.splitlines() else "(empty)"
+                  missing.append(f"{sha[:8]} {subject}")
+
+          if missing:
+              print("ERROR: The following commits are missing a DCO Signed-off-by line:")
+              for item in missing:
+                  print(f"  - {item}")
+              print("\nFix with: git rebase --signoff origin/main (or git commit --amend -s)")
+              sys.exit(1)
+
+          print(f"OK: All {len(revs)} commit(s) include a valid DCO Signed-off-by trailer.")
+          PY
+
+  ci-status:
+    name: ci-status
+    needs: [test, lint-and-validate, security, dco]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check all required jobs succeeded
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          LINT_RESULT: ${{ needs.lint-and-validate.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+          DCO_RESULT: ${{ needs.dco.result }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$TEST_RESULT" != "success" ]]; then
+            echo "FAILED: test ($TEST_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$LINT_RESULT" != "success" ]]; then
+            echo "FAILED: lint-and-validate ($LINT_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$SECURITY_RESULT" != "success" ]]; then
+            echo "FAILED: security ($SECURITY_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$DCO_RESULT" != "success" ]]; then
+            echo "FAILED: dco ($DCO_RESULT)" >&2
+            exit 1
+          fi
+          echo "All required CI checks passed."
