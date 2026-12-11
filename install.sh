@@ -198,6 +198,16 @@ remove_and_restore_target() {
   fi
 }
 
+remove_and_restore_if_owned() {
+  local target="$1"
+  local repo_copy="$2"
+  local marker="$3"
+
+  if [[ -e "${target}.bak" || -f "$marker" ]] || { [[ -f "$target" && -f "$repo_copy" ]] && cmp -s "$target" "$repo_copy"; }; then
+    remove_and_restore_target "$target"
+  fi
+}
+
 append_managed_block() {
   local src_file="$1"
   local dst_file="$2"
@@ -365,10 +375,17 @@ uninstall_antigravity() {
 
 uninstall_claude_code() {
   local base="$HOME/.claude"
+  local marker="$base/skills/goat-router/VERSION"
   echo "Uninstalling Claude Code adapter -> $base"
+  remove_and_restore_if_owned \
+    "$base/hooks/enforce_subagent_model.py" \
+    "$REPO_DIR/adapters/claude-code/hooks/enforce_subagent_model.py" \
+    "$marker"
+  remove_and_restore_if_owned \
+    "$base/hooks/tiers.json" \
+    "$REPO_DIR/core/tiers.json" \
+    "$marker"
   remove_and_restore_target "$base/skills/goat-router"
-  remove_and_restore_target "$base/hooks/enforce_subagent_model.py"
-  remove_and_restore_target "$base/hooks/tiers.json"
   uninstall_policy_file "$base/CLAUDE.md"
   echo "  ✓ Claude Code adapter uninstalled."
 }

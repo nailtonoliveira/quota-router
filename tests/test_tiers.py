@@ -502,6 +502,57 @@ class TestInstallerTiersHandling(unittest.TestCase):
             self.assertFalse(pathlib.Path(str(claude_tiers) + ".bak").exists())
             self.assertFalse(agy_tiers.exists())
 
+    def test_uninstall_claude_code_preserves_unowned_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            hooks_dir = home / ".claude" / "hooks"
+            hooks_dir.mkdir(parents=True, exist_ok=True)
+
+            user_tiers = hooks_dir / "tiers.json"
+            user_hook = hooks_dir / "enforce_subagent_model.py"
+            original_tiers = '{"claude-code": {"lightweight": "custom"}}\n'
+            original_hook = "#!/usr/bin/env python3\n# user custom hook\n"
+            user_tiers.write_text(original_tiers, encoding="utf-8")
+            user_hook.write_text(original_hook, encoding="utf-8")
+
+            proc_uninstall = self._run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(proc_uninstall.returncode, 0, proc_uninstall.stderr)
+            self.assertTrue(user_tiers.is_file())
+            self.assertTrue(user_hook.is_file())
+            self.assertEqual(user_tiers.read_text(encoding="utf-8"), original_tiers)
+            self.assertEqual(user_hook.read_text(encoding="utf-8"), original_hook)
+
+    def test_uninstall_claude_code_second_run_preserves_restored_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            hooks_dir = home / ".claude" / "hooks"
+            hooks_dir.mkdir(parents=True, exist_ok=True)
+
+            user_tiers = hooks_dir / "tiers.json"
+            user_hook = hooks_dir / "enforce_subagent_model.py"
+            original_tiers = '{"claude-code": {"lightweight": "custom"}}\n'
+            original_hook = "#!/usr/bin/env python3\n# user custom hook\n"
+            user_tiers.write_text(original_tiers, encoding="utf-8")
+            user_hook.write_text(original_hook, encoding="utf-8")
+
+            proc_install = self._run_installer("--claude-code", home=home)
+            self.assertEqual(proc_install.returncode, 0, proc_install.stderr)
+            self.assertEqual(user_tiers.read_bytes(), TIERS_JSON_PATH.read_bytes())
+            self.assertEqual(user_hook.read_bytes(), CLAUDE_CODE_HOOK_PATH.read_bytes())
+
+            proc_first_uninstall = self._run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(proc_first_uninstall.returncode, 0, proc_first_uninstall.stderr)
+            self.assertEqual(user_tiers.read_text(encoding="utf-8"), original_tiers)
+            self.assertEqual(user_hook.read_text(encoding="utf-8"), original_hook)
+            self.assertFalse((home / ".claude" / "skills" / "goat-router").exists())
+
+            proc_second_uninstall = self._run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(proc_second_uninstall.returncode, 0, proc_second_uninstall.stderr)
+            self.assertTrue(user_tiers.is_file())
+            self.assertTrue(user_hook.is_file())
+            self.assertEqual(user_tiers.read_text(encoding="utf-8"), original_tiers)
+            self.assertEqual(user_hook.read_text(encoding="utf-8"), original_hook)
+
 
 if __name__ == "__main__":
     unittest.main()
