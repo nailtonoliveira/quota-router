@@ -1,0 +1,190 @@
+{
+  "schema_version": "0.1.0",
+  "description": "Versioned benchmark suite of N=12 realistic software-engineering task profiles for comparing Baseline (single heavy tier) vs Quota Router (3-tier routing, zero-LLM deterministic tests, prompt-cache preservation).",
+  "telemetry_mode": "deterministic_modeled_simulation",
+  "source_run": null,
+  "commit_sha": null,
+  "live_telemetry_guide": "v0.1.0 numbers are a deterministic modeled simulation over versioned task profiles, NOT live API telemetry. To substitute live measured token counts during a manual live benchmark run, set telemetry_mode to 'live_measured', populate source_run and commit_sha (top-level and/or per task), and replace each phase's input/cached_input/output values with measured API usage.",
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Explore adapter hook entrypoints and list symbols",
+      "category": "exploration",
+      "security_sensitive": false,
+      "files_touched": 0,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 16000, "cached_input": 8000, "output": 900 },
+        "plan": { "input": 0, "cached_input": 0, "output": 0 },
+        "edit": { "input": 0, "cached_input": 0, "output": 0 },
+        "test_triage": { "input": 1200, "cached_input": 800, "output": 250 },
+        "review": { "input": 2500, "cached_input": 1500, "output": 450 }
+      }
+    },
+    {
+      "id": "T02",
+      "title": "Summarize CI failure logs and extract root error",
+      "category": "summarization",
+      "security_sensitive": false,
+      "files_touched": 0,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 24000, "cached_input": 6000, "output": 1100 },
+        "plan": { "input": 0, "cached_input": 0, "output": 0 },
+        "edit": { "input": 0, "cached_input": 0, "output": 0 },
+        "test_triage": { "input": 1800, "cached_input": 1000, "output": 300 },
+        "review": { "input": 2200, "cached_input": 1200, "output": 350 }
+      }
+    },
+    {
+      "id": "T03",
+      "title": "Update CLI usage examples and module docstrings",
+      "category": "boilerplate",
+      "security_sensitive": false,
+      "files_touched": 2,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 8000, "cached_input": 4000, "output": 500 },
+        "plan": { "input": 2500, "cached_input": 2000, "output": 400 },
+        "edit": { "input": 4000, "cached_input": 3500, "output": 1200 },
+        "test_triage": { "input": 2400, "cached_input": 1600, "output": 400 },
+        "review": { "input": 2000, "cached_input": 1500, "output": 300 }
+      }
+    },
+    {
+      "id": "T04",
+      "title": "Fix off-by-one pagination slice in list endpoint",
+      "category": "bugfix",
+      "security_sensitive": false,
+      "files_touched": 2,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 14000, "cached_input": 6000, "output": 800 },
+        "plan": { "input": 4500, "cached_input": 4000, "output": 700 },
+        "edit": { "input": 7000, "cached_input": 6500, "output": 1600 },
+        "test_triage": { "input": 5500, "cached_input": 3500, "output": 900 },
+        "review": { "input": 3200, "cached_input": 2500, "output": 450 }
+      }
+    },
+    {
+      "id": "T05",
+      "title": "Add unit tests for JSON schema validation edge cases",
+      "category": "testing",
+      "security_sensitive": false,
+      "files_touched": 1,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 11000, "cached_input": 5000, "output": 650 },
+        "plan": { "input": 3500, "cached_input": 3000, "output": 550 },
+        "edit": { "input": 6000, "cached_input": 5500, "output": 2100 },
+        "test_triage": { "input": 6200, "cached_input": 4000, "output": 950 },
+        "review": { "input": 3000, "cached_input": 2200, "output": 400 }
+      }
+    },
+    {
+      "id": "T06",
+      "title": "Extract shared path normalization helper in adapter",
+      "category": "refactor",
+      "security_sensitive": false,
+      "files_touched": 3,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 18000, "cached_input": 7000, "output": 950 },
+        "plan": { "input": 5500, "cached_input": 5000, "output": 850 },
+        "edit": { "input": 9500, "cached_input": 8500, "output": 2400 },
+        "test_triage": { "input": 6800, "cached_input": 4200, "output": 1000 },
+        "review": { "input": 4200, "cached_input": 3000, "output": 550 }
+      }
+    },
+    {
+      "id": "T07",
+      "title": "Fix regex word-boundary regression in hook matcher",
+      "category": "bugfix",
+      "security_sensitive": false,
+      "files_touched": 2,
+      "escalated": true,
+      "phases": {
+        "search": { "input": 15000, "cached_input": 6500, "output": 850 },
+        "plan": { "input": 5000, "cached_input": 4500, "output": 800 },
+        "edit": { "input": 8000, "cached_input": 7500, "output": 1800 },
+        "test_triage": { "input": 7500, "cached_input": 4500, "output": 1200 },
+        "review": { "input": 6500, "cached_input": 4000, "output": 1500 }
+      }
+    },
+    {
+      "id": "T08",
+      "title": "Refactor subprocess argument builder with retry on quoting",
+      "category": "refactor",
+      "security_sensitive": false,
+      "files_touched": 4,
+      "escalated": true,
+      "phases": {
+        "search": { "input": 20000, "cached_input": 8000, "output": 1100 },
+        "plan": { "input": 6500, "cached_input": 5500, "output": 950 },
+        "edit": { "input": 11000, "cached_input": 9500, "output": 2600 },
+        "test_triage": { "input": 9000, "cached_input": 5500, "output": 1400 },
+        "review": { "input": 8000, "cached_input": 5000, "output": 1900 }
+      }
+    },
+    {
+      "id": "T09",
+      "title": "Centralize tier definitions across adapters and installers",
+      "category": "architecture",
+      "security_sensitive": false,
+      "files_touched": 8,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 32000, "cached_input": 12000, "output": 1600 },
+        "plan": { "input": 11000, "cached_input": 9000, "output": 1800 },
+        "edit": { "input": 20000, "cached_input": 16000, "output": 5200 },
+        "test_triage": { "input": 12000, "cached_input": 7000, "output": 1800 },
+        "review": { "input": 6500, "cached_input": 4500, "output": 850 }
+      }
+    },
+    {
+      "id": "T10",
+      "title": "Migrate telemetry-free runner interface across 9 plugins",
+      "category": "architecture",
+      "security_sensitive": false,
+      "files_touched": 9,
+      "escalated": true,
+      "phases": {
+        "search": { "input": 36000, "cached_input": 14000, "output": 1800 },
+        "plan": { "input": 12500, "cached_input": 10500, "output": 2100 },
+        "edit": { "input": 24000, "cached_input": 18000, "output": 6000 },
+        "test_triage": { "input": 14000, "cached_input": 8500, "output": 2200 },
+        "review": { "input": 10500, "cached_input": 7000, "output": 2400 }
+      }
+    },
+    {
+      "id": "T11",
+      "title": "Harden OAuth2 JWT verification and auth middleware",
+      "category": "security",
+      "security_sensitive": true,
+      "files_touched": 3,
+      "escalated": false,
+      "phases": {
+        "search": { "input": 19000, "cached_input": 8000, "output": 1100 },
+        "plan": { "input": 7000, "cached_input": 6000, "output": 1200 },
+        "edit": { "input": 12000, "cached_input": 10000, "output": 2800 },
+        "test_triage": { "input": 8500, "cached_input": 5000, "output": 1300 },
+        "review": { "input": 5500, "cached_input": 4000, "output": 950 }
+      }
+    },
+    {
+      "id": "T12",
+      "title": "Fix HMAC crypto signature check for payment webhooks",
+      "category": "security",
+      "security_sensitive": true,
+      "files_touched": 2,
+      "escalated": true,
+      "phases": {
+        "search": { "input": 17000, "cached_input": 7500, "output": 1000 },
+        "plan": { "input": 6500, "cached_input": 5500, "output": 1100 },
+        "edit": { "input": 11000, "cached_input": 9000, "output": 2500 },
+        "test_triage": { "input": 8000, "cached_input": 4800, "output": 1250 },
+        "review": { "input": 7500, "cached_input": 5000, "output": 1700 }
+      }
+    }
+  ]
+}

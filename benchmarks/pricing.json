@@ -1,0 +1,30 @@
+{
+  "schema_version": "0.1.0",
+  "source_date": "2026-12-09",
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "disclaimer": "Reference tier pricing as of 2026-12-09 for reproducible benchmark modeling. Actual provider pricing, prompt-caching discounts, and tier names may change over time.",
+  "tiers": {
+    "lightweight": {
+      "label": "Lightweight (e.g. Gemini 2.5 Flash-Lite)",
+      "reference_model": "gemini-2.5-flash-lite",
+      "input_per_1m_usd": 0.1,
+      "cached_input_per_1m_usd": 0.025,
+      "output_per_1m_usd": 0.4
+    },
+    "standard": {
+      "label": "Standard (e.g. Gemini 2.5 Flash)",
+      "reference_model": "gemini-2.5-flash",
+      "input_per_1m_usd": 0.3,
+      "cached_input_per_1m_usd": 0.075,
+      "output_per_1m_usd": 2.5
+    },
+    "heavy": {
+      "label": "Heavy (e.g. Gemini 2.5 Pro)",
+      "reference_model": "gemini-2.5-pro",
+      "input_per_1m_usd": 1.25,
+      "cached_input_per_1m_usd": 0.3125,
+      "output_per_1m_usd": 10.0
+    }
+  }
+}
