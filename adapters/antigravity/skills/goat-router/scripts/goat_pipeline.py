@@ -163,6 +163,7 @@ DISALLOWED_SHELL_TOKENS: tuple[str, ...] = (
 
 def _truncate_output(stdout: str | None, stderr: str | None, max_chars: int) -> str:
     combined = ((stdout or "") + ("\n" + stderr if stderr else "")).strip()
+    combined = redact_secrets(combined)
     if len(combined) > max_chars:
         combined = "...[truncated]\n" + combined[-max_chars:]
     return combined
@@ -177,8 +178,12 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "[REDACTED_PRIVATE_KEY]",
     ),
     (
-        re.compile(r"Bearer\s+[A-Za-z0-9._\-+/=]+"),
+        re.compile(r"\bBearer\s+[A-Za-z0-9._\-+/=]+", re.IGNORECASE),
         "Bearer [REDACTED]",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9\-]{10,}"),
+        "[REDACTED]",
     ),
     (
         re.compile(r"(?<![A-Za-z0-9_])sk[_-][A-Za-z0-9_\-]{12,}"),

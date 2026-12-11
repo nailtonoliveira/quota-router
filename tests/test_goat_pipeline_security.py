@@ -522,6 +522,11 @@ class TestSecretRedaction(unittest.TestCase):
     FAKE_GH_PAT = "".join(["github", "_", "pat", "_", "FakeFineGrainedToken_123456"])
     FAKE_AIZA = "".join(["AI", "za", "SyFakeGoogleApiKey_0123456789"])
     FAKE_AKIA = "".join(["AK", "IA", "FAKEKEY123456789"])
+    FAKE_XOXB = "".join(["xox", "b-", "123456789012", "-FakeBotToken"])
+    FAKE_XOXA = "".join(["xox", "a-", "123456789012", "-FakeAppToken"])
+    FAKE_XOXP = "".join(["xox", "p-", "123456789012", "-FakeUserToken"])
+    FAKE_XOXR = "".join(["xox", "r-", "123456789012", "-FakeRefreshToken"])
+    FAKE_XOXS = "".join(["xox", "s-", "123456789012", "-FakeSessionToken"])
     FAKE_PEM = "".join(
         [
             "-----BEG",
@@ -774,6 +779,60 @@ class TestSecretRedaction(unittest.TestCase):
         self.assertIn("Bearer [REDACTED]", review_prompts[0])
         self.assertIn("[REDACTED_PRIVATE_KEY]", review_prompts[0])
         self.assertIn("diff --git a/app.py b/app.py", review_prompts[0])
+
+    def test_redact_secrets_slack_tokens_and_case_insensitive_bearer(self) -> None:
+        slack_tokens = (
+            self.FAKE_XOXB,
+            self.FAKE_XOXA,
+            self.FAKE_XOXP,
+            self.FAKE_XOXR,
+            self.FAKE_XOXS,
+        )
+        raw = (
+            f"slack={' '.join(slack_tokens)}\n"
+            f"lower=bearer {self.FAKE_BEARER}\n"
+            f"upper=BEARER {self.FAKE_BEARER}\n"
+            "word=subbearer NotAToken123\n"
+        )
+        redacted = goat_pipeline.redact_secrets(raw)
+
+        for token in slack_tokens:
+            self.assertNotIn(token, redacted)
+        self.assertNotIn(self.FAKE_BEARER, redacted)
+        self.assertEqual(redacted.count("[REDACTED]"), 7)
+        self.assertIn("lower=Bearer [REDACTED]", redacted)
+        self.assertIn("upper=Bearer [REDACTED]", redacted)
+        self.assertIn("word=subbearer NotAToken123", redacted)
+
+    def test_truncate_output_and_run_argv_redact_pem_before_truncation(self) -> None:
+        pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"
+        pem_end_suffix = "".join(["END PRIV", "ATE KEY"])
+        tail_marker = "tail-log-line-after-pem"
+        long_stdout = f"{'X' * 200}\n{self.FAKE_PEM}\n{tail_marker}"
+        # Keep max_chars smaller than (body + END line + tail) so unredacted tail
+        # slicing would drop the BEGIN line and leak the PEM body/footer.
+        max_chars = len(pem_body) + len(pem_end_suffix) + len(tail_marker) + 12
+
+        truncated = goat_pipeline._truncate_output(long_stdout, "", max_chars)
+        self.assertNotIn(pem_body, truncated)
+        self.assertNotIn(pem_end_suffix, truncated)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", truncated)
+        self.assertIn(tail_marker, truncated)
+
+        proc = subprocess.CompletedProcess(
+            args=["pytest", "-q"],
+            returncode=1,
+            stdout=long_stdout,
+            stderr="",
+        )
+        with patch.object(goat_pipeline.subprocess, "run", return_value=proc):
+            rc, output_tail = goat_pipeline.run_argv(["pytest", "-q"], max_chars=max_chars)
+
+        self.assertEqual(rc, 1)
+        self.assertNotIn(pem_body, output_tail)
+        self.assertNotIn(pem_end_suffix, output_tail)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", output_tail)
+        self.assertIn(tail_marker, output_tail)
 
 
 if __name__ == "__main__":
