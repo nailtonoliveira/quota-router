@@ -397,7 +397,7 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             [c.args[0] for c in mock_run.call_args_list],
             [
                 ["git", "diff"],
-                ["git", "ls-files", "--others", "--exclude-standard"],
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
             ],
         )
         for call in mock_run.call_args_list:
@@ -439,7 +439,7 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             [
                 ["python3", "-m", "unittest", "discover", "-s", "tests"],
                 ["git", "diff"],
-                ["git", "ls-files", "--others", "--exclude-standard"],
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
             ],
         )
         for call in mock_run.call_args_list:
@@ -481,7 +481,7 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             [
                 ["pytest", "-q", "tests/test_ok.py"],
                 ["git", "diff"],
-                ["git", "ls-files", "--others", "--exclude-standard"],
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
             ],
         )
         for call in mock_run.call_args_list:

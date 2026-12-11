@@ -161,7 +161,19 @@ DISALLOWED_SHELL_TOKENS: tuple[str, ...] = (
 )
 
 
-def _truncate_output(stdout: str | None, stderr: str | None, max_chars: int) -> str:
+GIT_ENV_OVERRIDES: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _truncate_output(stdout: str | None, stderr: str | None, max_chars: int | None) -> str:
+    if max_chars is None:
+        return (stdout or "") + ("\n" + stderr if stderr else "")
     combined = ((stdout or "") + ("\n" + stderr if stderr else "")).strip()
     if len(combined) > max_chars:
         combined = "...[truncated]\n" + combined[-max_chars:]
@@ -171,7 +183,7 @@ def _truncate_output(stdout: str | None, stderr: str | None, max_chars: int) -> 
 def run_argv(
     argv: Sequence[str],
     timeout: int = 180,
-    max_chars: int = 4000,
+    max_chars: int | None = 4000,
     cwd: str | None = None,
 ) -> tuple[int, str]:
     """Execute an argv command without a shell (CI=true) and return (returncode, tail_output)."""
@@ -180,6 +192,9 @@ def run_argv(
         return 2, "Empty command"
 
     env = {**os.environ, "CI": "true"}
+    if cwd is not None:
+        for var in GIT_ENV_OVERRIDES:
+            env.pop(var, None)
     try:
         proc = subprocess.run(
             args_list,
@@ -287,20 +302,48 @@ def validate_explicit_test_cmd(cmd: str) -> list[str]:
     return argv
 
 
-def _format_untracked_file_diff(rel_path: str, base_dir: pathlib.Path) -> str | None:
-    """Format a UTF-8 untracked file as a unified diff snippet, skipping binaries safely."""
+def _format_untracked_file_diff(
+    rel_path: str, base_dir: pathlib.Path, max_chars: int = 12000
+) -> str | None:
+    """Format a UTF-8 untracked file or symlink as a unified diff snippet safely."""
     file_path = base_dir / rel_path
-    if not file_path.is_file():
-        return None
     try:
-        raw = file_path.read_bytes()
+        if file_path.is_symlink():
+            target = os.readlink(file_path)
+            return "\n".join(
+                [
+                    f"diff --git a/{rel_path} b/{rel_path}",
+                    "new file mode 120000",
+                    "--- /dev/null",
+                    f"+++ b/{rel_path}",
+                    "@@ -0,0 +1 @@",
+                    f"+{target}",
+                ]
+            )
+        if not file_path.is_file():
+            return None
+        max_bytes = min(max(max_chars * 4, 4096), 1024 * 1024)
+        with file_path.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
     except OSError:
         return None
+
+    truncated = len(raw) > max_bytes
+    if truncated:
+        raw = raw[:max_bytes]
     if b"\x00" in raw:
         return None
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
+
+    text: str | None = None
+    trim_limit = 3 if truncated else 0
+    for trim in range(trim_limit + 1):
+        candidate = raw if trim == 0 else raw[:-trim]
+        try:
+            text = candidate.decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
         return None
 
     lines = [
@@ -322,25 +365,35 @@ def collect_git_diff(max_chars: int = 12000, cwd: str | None = None) -> str:
         return ""
 
     sections: list[str] = []
+    used_chars = 0
     diff_rc, tracked_diff = run_argv(["git", "diff"], timeout=30, max_chars=max_chars, cwd=cwd)
     if diff_rc == 0 and tracked_diff.strip():
         sections.append(tracked_diff)
+        used_chars += len(tracked_diff)
 
-    ls_rc, untracked_out = run_argv(
-        ["git", "ls-files", "--others", "--exclude-standard"],
-        timeout=30,
-        max_chars=max_chars,
-        cwd=cwd,
-    )
-    if ls_rc == 0 and untracked_out.strip():
-        base_dir = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
-        for rel_path in untracked_out.splitlines():
-            rel_path = rel_path.strip()
-            if not rel_path:
-                continue
-            snippet = _format_untracked_file_diff(rel_path, base_dir)
-            if snippet:
-                sections.append(snippet)
+    if used_chars < max_chars:
+        ls_rc, untracked_out = run_argv(
+            ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+            timeout=30,
+            max_chars=None,
+            cwd=cwd,
+        )
+        if ls_rc == 0 and untracked_out:
+            base_dir = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
+            for rel_path in untracked_out.split("\x00"):
+                if not rel_path:
+                    continue
+                if used_chars >= max_chars:
+                    break
+                remaining_chars = max_chars - used_chars
+                snippet = _format_untracked_file_diff(
+                    rel_path, base_dir, max_chars=remaining_chars
+                )
+                if snippet:
+                    if sections:
+                        used_chars += 2
+                    sections.append(snippet)
+                    used_chars += len(snippet)
 
     if not sections:
         return ""
