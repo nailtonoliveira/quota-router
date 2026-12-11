@@ -1,13 +1,6 @@
 ---
 name: quota-router-lite
 description: Route exploration and routine edits to lighter models, run local tests deterministically, and escalate to frontier models only on failure or high risk.
-category: Agents & Orchestration
-tags:
-  - llm-routing
-  - token-optimization
-  - prompt-cache
-  - multi-agent
-  - workflow
 ---
 
 # Quota Router Lite — Multi-Tier Agent Orchestration Skill
@@ -57,17 +50,19 @@ Never route or downgrade tasks involving any of the following domains to Lightwe
 
 ## 3. Five-Phase Workflow (`Search -> Plan -> Edit -> Test -> Review`)
 
-### Phase 1 — Search (Lightweight Tier, Read-Only)
+### Phase 1 — Search (Lightweight Tier, or Heavy for Security Blocklist, Read-Only)
+- If the task touches any security blocklist domain (`auth`, `security`, `audit`, `crypto`, `payment`), run Search on the **Heavy** tier directly; otherwise use the **Lightweight** tier.
 - Scan only the relevant files and symbols using read-only tools.
 - Return a compact handoff containing: `files`, `key_symbols`, `summary`, `estimated_risk` (`low`, `medium`, or `high`), and `risk_reason`.
 - Never run test suites, builds, or long-running servers during Search.
 
-### Phase 2 — Plan (Standard Tier, or Heavy on High Risk)
-- Check triggers before planning: if `estimated_risk == "high"`, more than 6 files are involved, or any security blocklist domain (`auth`, `security`, `audit`, `crypto`, `payment`) applies, escalate to the **Heavy** tier.
+### Phase 2 — Plan (Standard Tier, or Heavy on High Risk / Security Blocklist)
+- Check triggers before planning: if `estimated_risk == "high"`, more than 6 files are involved, or any security blocklist domain (`auth`, `security`, `audit`, `crypto`, `payment`) applies, route to the **Heavy** tier and keep the task on the **Heavy** tier across all remaining LLM phases (never downgrade after planning).
 - Otherwise, plan on the **Standard** tier and keep that worker context warm for Phase 3.
 - Produce concrete `steps`, `target_files`, and `verification_notes`.
 
-### Phase 3 — Edit (Same Standard Worker)
+### Phase 3 — Edit (Same Standard Worker, or Heavy for Blocklisted Tasks)
+- Keep the same **Standard** worker warm from Phase 2, or stay on the **Heavy** tier whenever any security blocklist domain (`auth`, `security`, `audit`, `crypto`, `payment`) applies (never downgrade a blocklisted task after planning).
 - Apply minimal, clean, well-tested changes using standard local file-editing tools without duplicating logic or making unrelated edits.
 - Report `changed_files`, a concise `summary`, and a suggested non-interactive verification command.
 - Never auto-execute unverified model-suggested shell commands; run only user-approved or explicitly configured verification commands.
@@ -78,7 +73,7 @@ Never route or downgrade tasks involving any of the following domains to Lightwe
 
 ### Phase 5 — Escalate or Review
 - **On failure:** Escalate to the **Heavy** tier with compact failure context only (plan, edit summary, failing command, exit code, error tail, and `git diff`), apply a targeted fix, and re-run deterministic verification.
-- **On pass:** If `git diff` is non-empty, perform a read-only **Lightweight** sanity review of the diff to catch obvious bugs, unused code, or regressions without running shell commands.
+- **On pass:** If `git diff` is non-empty, perform a read-only sanity review of the diff on the **Heavy** tier when any security blocklist domain (`auth`, `security`, `audit`, `crypto`, `payment`) applies (never downgrade to Lightweight), or on the **Lightweight** tier otherwise, to catch obvious bugs, unused code, or regressions without running shell commands.
 
 ## 4. Scope & Permissions
 

@@ -6,8 +6,18 @@ import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 AGENSI_DIR = REPO_ROOT / "adapters" / "agensi"
-SKILL_MD = AGENSI_DIR / "SKILL.md"
+SKILL_PATH = AGENSI_DIR / "quota-router-lite" / "SKILL.md"
 LISTING_MD = AGENSI_DIR / "LISTING.md"
+STANDARD_FRONTMATTER_FIELDS: frozenset[str] = frozenset(
+    {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+)
+
+UNIX_ABSOLUTE_PATH_RE = re.compile(
+    r"""(?:^|(?<=[\s`'"(\[<=:,]))/(?:(?:bin|boot|dev|etc|home|lib|lib64|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var|Users|Volumes|Applications|Library)(?:/[^\s`'"),;:]*)?(?=$|[\s`'"),;:.])|[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+)"""
+)
+WINDOWS_ABSOLUTE_PATH_RE = re.compile(
+    r"""(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:[^\s`'"),;:]*)?"""
+)
 
 FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("external URL (http/https)", re.compile(r"https?://", re.IGNORECASE)),
@@ -15,14 +25,32 @@ FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github.com reference", re.compile(r"github\.com", re.IGNORECASE)),
     ("install.sh reference", re.compile(r"\binstall\.sh\b", re.IGNORECASE)),
     ("{{PLUGIN_DIR}} placeholder", re.compile(r"\{\{\s*PLUGIN_DIR\s*\}\}")),
-    ("absolute Unix /home/ path", re.compile(r"/home/")),
-    ("absolute macOS /Users/ path", re.compile(r"/Users/")),
-    ("absolute Windows C:\\ path", re.compile(r"C:\\")),
+    ("absolute Unix path", UNIX_ABSOLUTE_PATH_RE),
+    ("absolute Windows path", WINDOWS_ABSOLUTE_PATH_RE),
     ("unverified 60-80% claim", re.compile(r"60\s*[-\u2013\u2014]\s*80\s*%")),
     ("network fetch command (curl )", re.compile(r"\bcurl\s+", re.IGNORECASE)),
     ("network fetch command (wget )", re.compile(r"\bwget\s+", re.IGNORECASE)),
     ("destructive rm -rf command", re.compile(r"\brm\s+-rf\b", re.IGNORECASE)),
 )
+
+
+def unquote_yaml_scalar(raw_value: str) -> str:
+    """Strip matching surrounding quotes or reject unclosed/mismatched quotes."""
+    value = raw_value.strip()
+    if not value:
+        return value
+    starts_with_quote = value[0] in ("'", '"')
+    ends_with_quote = value[-1] in ("'", '"')
+    if starts_with_quote or ends_with_quote:
+        if len(value) >= 2 and value[0] == value[-1]:
+            return value[1:-1]
+        raise ValueError(f"Unclosed or mismatched quotes in frontmatter value: {raw_value!r}")
+    return value
+
+
+def find_forbidden_patterns(text: str) -> list[str]:
+    """Return labels for any forbidden pattern matched in text."""
+    return [label for label, pattern in FORBIDDEN_PATTERNS if pattern.search(text)]
 
 
 def parse_frontmatter(markdown_text: str) -> dict[str, str | list[str]]:
@@ -43,7 +71,7 @@ def parse_frontmatter(markdown_text: str) -> dict[str, str | list[str]]:
                 raise AssertionError(f"Unexpected YAML list item without key: {raw_line!r}")
             cast_list = data[current_list_key]
             assert isinstance(cast_list, list)
-            cast_list.append(list_item.group(1).strip("'\""))
+            cast_list.append(unquote_yaml_scalar(list_item.group(1)))
             continue
 
         kv_match = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
@@ -54,7 +82,7 @@ def parse_frontmatter(markdown_text: str) -> dict[str, str | list[str]]:
             data[key] = []
             current_list_key = key
         else:
-            data[key] = value.strip("'\"")
+            data[key] = unquote_yaml_scalar(value)
             current_list_key = None
     return data
 
@@ -73,16 +101,24 @@ def extract_listing_section(listing_text: str, heading: str) -> str:
 
 class TestAgensiSkillPackage(unittest.TestCase):
     def test_files_exist_and_are_utf8_readable(self) -> None:
-        for path in (SKILL_MD, LISTING_MD):
+        self.assertFalse(
+            (AGENSI_DIR / "SKILL.md").exists(),
+            "Legacy adapters/agensi/SKILL.md should be removed in favor of quota-router-lite/SKILL.md",
+        )
+        for path in (SKILL_PATH, LISTING_MD):
             self.assertTrue(path.is_file(), f"Missing required file: {path}")
             content = path.read_text(encoding="utf-8")
             self.assertTrue(content.strip(), f"File must not be empty: {path}")
 
     def test_skill_frontmatter_is_valid(self) -> None:
-        content = SKILL_MD.read_text(encoding="utf-8")
+        content = SKILL_PATH.read_text(encoding="utf-8")
         fm = parse_frontmatter(content)
 
         self.assertEqual(fm.get("name"), "quota-router-lite")
+        self.assertEqual(SKILL_PATH.parent.name, fm.get("name"))
+        self.assertLessEqual(set(fm.keys()), STANDARD_FRONTMATTER_FIELDS)
+        self.assertNotIn("category", fm)
+        self.assertNotIn("tags", fm)
 
         description = fm.get("description")
         self.assertIsInstance(description, str)
@@ -94,39 +130,92 @@ class TestAgensiSkillPackage(unittest.TestCase):
             f"Frontmatter description exceeds 160 chars ({len(description)}): {description!r}",
         )
 
-        self.assertEqual(fm.get("category"), "Agents & Orchestration")
-
-        tags = fm.get("tags")
-        self.assertIsInstance(tags, list, "Frontmatter tags must be a YAML list.")
-        assert isinstance(tags, list)
-        self.assertGreater(len(tags), 0, "Frontmatter tags must not be empty.")
-        self.assertTrue(all(isinstance(tag, str) and tag.strip() for tag in tags))
-
     def test_skill_contains_required_routing_and_security_sections(self) -> None:
-        content = SKILL_MD.read_text(encoding="utf-8")
+        content = SKILL_PATH.read_text(encoding="utf-8")
         lowered = content.lower()
 
         for term in ("lightweight", "standard", "heavy"):
             self.assertIn(term, lowered, f"Missing routing tier: {term}")
 
-        for blocked in ("auth", "security", "crypto", "payment"):
+        for blocked in ("auth", "security", "audit", "crypto", "payment"):
             self.assertIn(blocked, lowered, f"Missing security blocklist term: {blocked}")
 
         for phase in ("Search", "Plan", "Edit", "Test", "Review"):
             self.assertIn(phase, content, f"Missing workflow phase: {phase}")
+
+        for phase_num in (1, 2, 3, 5):
+            phase_match = re.search(
+                rf"^###\s+Phase\s+{phase_num}\b.*?(?=^###\s+|^##\s+|\Z)",
+                content,
+                re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(phase_match, f"Missing Phase {phase_num} section")
+            assert phase_match is not None
+            phase_lower = phase_match.group(0).lower()
+            self.assertIn("heavy", phase_lower, f"Phase {phase_num} must mention Heavy tier")
+            self.assertIn(
+                "security blocklist",
+                phase_lower,
+                f"Phase {phase_num} must preserve Heavy tier for security blocklist tasks",
+            )
 
         self.assertIn("Scope & Permissions", content)
         self.assertIn("zero network", lowered)
         self.assertIn("zero telemetry", lowered)
 
     def test_no_forbidden_urls_paths_claims_or_commands(self) -> None:
-        for path in (SKILL_MD, LISTING_MD):
+        for path in (SKILL_PATH, LISTING_MD):
             text = path.read_text(encoding="utf-8")
-            for label, pattern in FORBIDDEN_PATTERNS:
-                self.assertIsNone(
-                    pattern.search(text),
-                    f"Forbidden {label} found in {path.relative_to(REPO_ROOT)}",
+            matches = find_forbidden_patterns(text)
+            self.assertEqual(
+                matches,
+                [],
+                f"Forbidden patterns found in {path.relative_to(REPO_ROOT)}: {matches}",
+            )
+
+    def test_absolute_path_detector_catches_paths_without_false_positives(self) -> None:
+        for bad_sample in (
+            "/tmp/quota-router-cache",
+            "Read `/etc/passwd` or /var/log/syslog",
+            "Install into /opt/quota-router",
+            r"D:\workspace",
+            r"C:\Users\dev\project",
+            "C:/Users/dev/project",
+        ):
+            with self.subTest(bad_sample=bad_sample):
+                matches = find_forbidden_patterns(bad_sample)
+                self.assertTrue(
+                    any("absolute" in label for label in matches),
+                    f"Expected absolute path match for {bad_sample!r}, got {matches}",
                 )
+
+        for safe_sample in (
+            "70%/30% split",
+            "70% creator / 30% Agensi",
+            "Lightweight / Standard / Heavy",
+            "session/token validation",
+            "Search -> Plan -> Edit -> Test -> Review",
+            "adapters/agensi/quota-router-lite/SKILL.md",
+        ):
+            with self.subTest(safe_sample=safe_sample):
+                self.assertEqual(find_forbidden_patterns(safe_sample), [])
+
+    def test_parse_frontmatter_quote_validation(self) -> None:
+        parsed = parse_frontmatter(
+            '---\nname: "quota-router-lite"\ndescription: \'Valid desc.\'\n---\n'
+        )
+        self.assertEqual(parsed, {"name": "quota-router-lite", "description": "Valid desc."})
+
+        invalid_samples = (
+            '---\nname: "quota-router-lite\ndescription: Valid desc.\n---\n',
+            "---\nname: 'quota-router-lite\ndescription: Valid desc.\n---\n",
+            '---\nname: quota-router-lite"\ndescription: Valid desc.\n---\n',
+            '---\nname: "quota-router-lite\'\ndescription: Valid desc.\n---\n',
+            '---\nname: quota-router-lite\ntags:\n  - "unclosed\n---\n',
+        )
+        for sample in invalid_samples:
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                parse_frontmatter(sample)
 
     def test_listing_metadata_disclaimers_and_creator_notes(self) -> None:
         listing = LISTING_MD.read_text(encoding="utf-8")
@@ -140,6 +229,17 @@ class TestAgensiSkillPackage(unittest.TestCase):
 
         category = extract_listing_section(listing, "Category")
         self.assertEqual(category, "Agents & Orchestration")
+
+        tags_section = extract_listing_section(listing, "Tags")
+        self.assertTrue(tags_section)
+        for expected_tag in (
+            "llm-routing",
+            "token-optimization",
+            "prompt-cache",
+            "multi-agent",
+            "workflow",
+        ):
+            self.assertIn(expected_tag, tags_section)
 
         lowered = listing.lower()
         for provider in ("google", "anthropic", "openai"):
