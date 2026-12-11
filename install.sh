@@ -294,8 +294,12 @@ manage_claude_settings() {
   fi
 
   python3 - "$action" "$settings_file" "$backup_file" "$DRY_RUN" <<'PY'
+import copy
 import json
+import os
 import pathlib
+import re
+import shlex
 import shutil
 import sys
 
@@ -307,14 +311,75 @@ backup_path = pathlib.Path(backup_raw)
 HOOK_COMMAND = "python3 ~/.claude/hooks/enforce_subagent_model.py"
 QUOTA_HOOK = {"type": "command", "command": HOOK_COMMAND}
 QUOTA_ENTRY = {"matcher": "Agent|Task", "hooks": [QUOTA_HOOK]}
+MANAGED_HOOK_PATH = (
+    pathlib.Path.home() / ".claude" / "hooks" / "enforce_subagent_model.py"
+).resolve(strict=False)
+
+
+def _is_env_assignment(token: str) -> bool:
+    name, sep, _ = token.partition("=")
+    return bool(sep) and name.isidentifier()
+
+
+def _extract_command_target(command: str) -> str | None:
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+
+    idx = 0
+    while idx < len(tokens) and _is_env_assignment(tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return None
+
+    if os.path.basename(tokens[idx]) == "env":
+        idx += 1
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-") or _is_env_assignment(tok):
+                idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            return None
+
+    if os.path.basename(tokens[idx]).startswith("python"):
+        idx += 1
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok in ("-c", "-m") or tok.startswith(("-c", "-m")):
+                return None
+            if tok in ("-W", "-X") and idx + 1 < len(tokens):
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            return None
+
+    return tokens[idx]
 
 
 def is_quota_hook_item(item: object) -> bool:
-    return (
-        isinstance(item, dict)
-        and isinstance(item.get("command"), str)
-        and "enforce_subagent_model.py" in item["command"]
-    )
+    if not isinstance(item, dict) or item.get("type") != "command":
+        return False
+    cmd = item.get("command")
+    if not isinstance(cmd, str):
+        return False
+    target = _extract_command_target(cmd)
+    if target is None:
+        return False
+    expanded = os.path.expanduser(os.path.expandvars(target))
+    return pathlib.Path(expanded).resolve(strict=False) == MANAGED_HOOK_PATH
 
 
 def entry_has_quota_hook(entry: object) -> bool:
@@ -323,6 +388,21 @@ def entry_has_quota_hook(entry: object) -> bool:
         and isinstance(entry.get("hooks"), list)
         and any(is_quota_hook_item(item) for item in entry["hooks"])
     )
+
+
+def matcher_covers_agent_and_task(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    matcher = entry.get("matcher")
+    if not isinstance(matcher, str):
+        return False
+    try:
+        return (
+            re.fullmatch(matcher, "Agent") is not None
+            and re.fullmatch(matcher, "Task") is not None
+        )
+    except re.error:
+        return False
 
 
 def load_settings() -> dict:
@@ -351,8 +431,11 @@ if action == "check":
         print(str(exc))
         sys.exit(1)
     pre_tool_use = data.get("hooks", {}).get("PreToolUse", [])
-    if not any(entry_has_quota_hook(entry) for entry in pre_tool_use):
-        print(f"missing PreToolUse hook in {settings_path}")
+    if not any(
+        entry_has_quota_hook(entry) and matcher_covers_agent_and_task(entry)
+        for entry in pre_tool_use
+    ):
+        print(f"missing or incomplete PreToolUse Agent|Task hook in {settings_path}")
         sys.exit(1)
     sys.exit(0)
 
@@ -381,64 +464,59 @@ if action == "install":
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
+    original_data = copy.deepcopy(data)
     hooks = data.setdefault("hooks", {})
     pre_tool_use = hooks.setdefault("PreToolUse", [])
-    has_existing = any(entry_has_quota_hook(entry) for entry in pre_tool_use)
 
-    if not has_existing and not backup_path.exists():
-        if dry_run:
-            print(f"[dry-run] backup {settings_path} -> {backup_path}")
-        else:
-            shutil.copy2(settings_path, backup_path)
+    new_pre_tool_use = []
+    canonical_present = False
+    for entry in pre_tool_use:
+        if not entry_has_quota_hook(entry):
+            new_pre_tool_use.append(entry)
+            continue
 
-    changed = False
-    if not has_existing:
-        pre_tool_use.append(QUOTA_ENTRY)
-        changed = True
-    else:
-        new_pre_tool_use = []
-        seen_quota = False
-        for entry in pre_tool_use:
-            if not entry_has_quota_hook(entry):
-                new_pre_tool_use.append(entry)
-                continue
-            non_quota = [item for item in entry["hooks"] if not is_quota_hook_item(item)]
-            if not non_quota:
-                if not seen_quota:
-                    if entry != QUOTA_ENTRY:
-                        changed = True
-                    new_pre_tool_use.append(QUOTA_ENTRY)
-                    seen_quota = True
+        if entry.get("matcher") == "Agent|Task":
+            updated_hooks = []
+            entry_quota_added = False
+            for item in entry["hooks"]:
+                if is_quota_hook_item(item):
+                    if not canonical_present and not entry_quota_added:
+                        updated_hooks.append(QUOTA_HOOK)
+                        canonical_present = True
+                        entry_quota_added = True
                 else:
-                    changed = True
-            else:
-                updated_hooks = []
-                entry_quota_added = False
-                for item in entry["hooks"]:
-                    if is_quota_hook_item(item):
-                        if not seen_quota and not entry_quota_added:
-                            if item != QUOTA_HOOK:
-                                changed = True
-                            updated_hooks.append(QUOTA_HOOK)
-                            seen_quota = True
-                            entry_quota_added = True
-                        else:
-                            changed = True
-                    else:
-                        updated_hooks.append(item)
+                    updated_hooks.append(item)
+            if updated_hooks:
                 updated_entry = dict(entry)
                 updated_entry["hooks"] = updated_hooks
                 new_pre_tool_use.append(updated_entry)
-        hooks["PreToolUse"] = new_pre_tool_use
+        else:
+            remaining_hooks = [
+                item for item in entry["hooks"] if not is_quota_hook_item(item)
+            ]
+            if remaining_hooks:
+                updated_entry = dict(entry)
+                updated_entry["hooks"] = remaining_hooks
+                new_pre_tool_use.append(updated_entry)
+
+    if not canonical_present:
+        new_pre_tool_use.append(QUOTA_ENTRY)
+
+    hooks["PreToolUse"] = new_pre_tool_use
+    changed = data != original_data
 
     if dry_run:
         if changed:
+            if not backup_path.exists():
+                print(f"[dry-run] backup {settings_path} -> {backup_path}")
             print(f"[dry-run] merge Quota Router PreToolUse hook into {settings_path}")
         else:
             print(f"[dry-run] Quota Router PreToolUse hook already registered in {settings_path}")
         sys.exit(0)
 
     if changed:
+        if not backup_path.exists():
+            shutil.copy2(settings_path, backup_path)
         settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     sys.exit(0)
 
