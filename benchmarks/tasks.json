@@ -1,6 +1,10 @@
 {
   "schema_version": "0.1.0",
   "description": "Versioned benchmark suite of N=12 realistic software-engineering task profiles for comparing Baseline (single heavy tier) vs Quota Router (3-tier routing, zero-LLM deterministic tests, prompt-cache preservation).",
+  "telemetry_mode": "deterministic_modeled_simulation",
+  "source_run": null,
+  "commit_sha": null,
+  "live_telemetry_guide": "v0.1.0 numbers are a deterministic modeled simulation over versioned task profiles, NOT live API telemetry. To substitute live measured token counts during a manual live benchmark run, set telemetry_mode to 'live_measured', populate source_run and commit_sha (top-level and/or per task), and replace each phase's input/cached_input/output values with measured API usage.",
   "tasks": [
     {
       "id": "T01",

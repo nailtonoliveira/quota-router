@@ -43,6 +43,11 @@ def _run_cli(*args: str) -> str:
 class TestBenchmarkSuite(unittest.TestCase):
     def test_tasks_json_schema_and_coverage(self) -> None:
         data = run_benchmark.load_json(TASKS_PATH)
+        self.assertEqual(data["telemetry_mode"], "deterministic_modeled_simulation")
+        self.assertIn("source_run", data)
+        self.assertIn("commit_sha", data)
+        self.assertIn("source_run", data.get("live_telemetry_guide", ""))
+        self.assertIn("commit_sha", data.get("live_telemetry_guide", ""))
         tasks = data["tasks"]
         self.assertGreaterEqual(len(tasks), 10)
         self.assertEqual(len(tasks), 12)
@@ -159,8 +164,20 @@ class TestBenchmarkSuite(unittest.TestCase):
         mf_routing = run_benchmark.route_task_phases(multifile)
         self.assertEqual(mf_routing["search"], "lightweight")
         self.assertEqual(mf_routing["plan"], "heavy")
-        self.assertEqual(mf_routing["edit"], "heavy")
+        self.assertEqual(mf_routing["edit"], "standard")
         self.assertEqual(mf_routing["review"], "lightweight")
+
+        multifile_security = {
+            "title": "Refactor auth middleware across plugins",
+            "category": "architecture",
+            "security_sensitive": True,
+            "files_touched": 8,
+            "escalated": False,
+        }
+        mf_sec_routing = run_benchmark.route_task_phases(multifile_security)
+        for phase in run_benchmark.LLM_PHASES:
+            self.assertEqual(mf_sec_routing[phase], "heavy")
+        self.assertEqual(mf_sec_routing["test_triage"], "deterministic")
 
         escalated = {
             "title": "Fix parser edge case",
@@ -222,6 +239,10 @@ class TestBenchmarkSuite(unittest.TestCase):
         self.assertIn("xychart-beta", committed)
         self.assertIn("## Methodology", committed)
         self.assertIn("Transparency & Limitations", committed)
+        self.assertIn("Deterministic Modeled Simulation", committed)
+        self.assertIn("NOT Live API Telemetry", committed)
+        self.assertIn("source_run", committed)
+        self.assertIn("commit_sha", committed)
         self.assertIn("2026-12-09", committed)
 
     def test_write_report_flag_writes_exact_markdown(self) -> None:

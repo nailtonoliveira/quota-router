@@ -56,12 +56,12 @@ def route_task_phases(task: dict[str, Any]) -> dict[str, str]:
 
     files_touched = int(task.get("files_touched", 0))
     escalated = bool(task.get("escalated", False))
-    heavy_plan_edit = files_touched > 6
+    heavy_plan = files_touched > 6
 
     return {
         "search": "lightweight",
-        "plan": "heavy" if heavy_plan_edit else "standard",
-        "edit": "heavy" if heavy_plan_edit else "standard",
+        "plan": "heavy" if heavy_plan else "standard",
+        "edit": "standard",
         "test_triage": "deterministic",
         "review": "heavy" if escalated else "lightweight",
     }
@@ -216,6 +216,9 @@ def run_benchmark(
 
     return {
         "benchmark_version": tasks_data.get("schema_version", "0.1.0"),
+        "telemetry_mode": tasks_data.get("telemetry_mode", "deterministic_modeled_simulation"),
+        "source_run": tasks_data.get("source_run"),
+        "commit_sha": tasks_data.get("commit_sha"),
         "pricing_source_date": pricing_data["source_date"],
         "pricing_disclaimer": pricing_data["disclaimer"],
         "pricing_tiers": pricing_data["tiers"],
@@ -257,15 +260,41 @@ def render_markdown(report: dict[str, Any]) -> str:
     qr_series = ", ".join(f'{t["quota_router"]["cost_usd"]:.4f}' for t in tasks)
     y_max = _chart_y_max(tasks)
 
+    telemetry_mode = report.get("telemetry_mode", "deterministic_modeled_simulation")
+    is_live = telemetry_mode == "live_measured"
+    mode_label = (
+        "Live Measured Telemetry"
+        if is_live
+        else "Deterministic Modeled Simulation (NOT Live API Telemetry)"
+    )
+    provenance_parts = [f"**Telemetry Mode:** `{telemetry_mode}`"]
+    if report.get("source_run"):
+        provenance_parts.append(f"**Source Run:** `{report['source_run']}`")
+    if report.get("commit_sha"):
+        provenance_parts.append(f"**Commit SHA:** `{report['commit_sha']}`")
+    provenance_parts.extend(
+        [
+            f"**Tasks Evaluated:** {report['task_count']}",
+            f"**Pricing Reference Date:** {report['pricing_source_date']}",
+            "**Currency:** USD",
+        ]
+    )
+    banner_body = (
+        "> **Transparency & Limitations — Live Measured Telemetry:** "
+        "Token counts in this report come from measured API telemetry recorded in `benchmarks/tasks.json` and dated reference pricing (`benchmarks/pricing.json`). "
+        if is_live
+        else "> **Transparency & Limitations — Deterministic Modeled Simulation (NOT Live API Telemetry):** "
+        "The v0.1 numbers in this report come from a **deterministic modeled simulation** over versioned task token profiles (`benchmarks/tasks.json`) and dated reference pricing (`benchmarks/pricing.json`), **not** live API telemetry. "
+    )
+
     lines: list[str] = [
-        f"# Quota Router Benchmark Report (v{report['benchmark_version']})",
+        f"# Quota Router Benchmark Report (v{report['benchmark_version']}) — {mode_label}",
         "",
-        f"**Tasks Evaluated:** {report['task_count']} · "
-        f"**Pricing Reference Date:** {report['pricing_source_date']} · "
-        "**Currency:** USD",
+        " · ".join(provenance_parts),
         "",
-        "> [!NOTE]",
-        "> **Transparency & Limitations:** This is a **deterministic modeled benchmark** built from versioned task token profiles (`benchmarks/tasks.json`) and dated reference pricing (`benchmarks/pricing.json`), **not** cherry-picked live production telemetry. Real-world savings depend on codebase size, prompt-cache hit rates, retry frequency, and provider rate changes. "
+        "> [!IMPORTANT]",
+        banner_body
+        + "Real-world savings depend on codebase size, prompt-cache hit rates, retry frequency, and provider rate changes. "
         + report["pricing_disclaimer"],
         "",
         "## Summary",
@@ -276,7 +305,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| **Estimated Cost (USD)** | ${summary['baseline_total_cost_usd']:.4f} | ${summary['quota_router_total_cost_usd']:.4f} | ${summary['cost_savings_usd']:.4f} ({summary['cost_savings_pct']:.1f}%) |",
         "",
         f"- **Security-sensitive tasks ({report['security_sensitive_count']}/{report['task_count']}):** 100% of active LLM phases retained on Heavy tier (never downgraded).",
-        f"- **Multi-file architecture tasks >6 files ({report['multifile_count']}/{report['task_count']}):** Planning and editing escalated to Heavy tier.",
+        f"- **Multi-file architecture tasks >6 files ({report['multifile_count']}/{report['task_count']}):** Planning (`plan`) escalated to Heavy tier while editing (`edit`) stayed on Standard tier (`Pro Plan + Flash Edit`).",
         f"- **Retry/failure escalations ({report['escalated_count']}/{report['task_count']}):** Phase 5 escalated to Heavy tier.",
         "",
         "## Methodology",
@@ -310,7 +339,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             "  - **Phase 4 (`test_triage`):** Executed deterministically in the shell with **0 LLM tokens**.",
             "  - **Escalation & Security Blocklist:**",
             "    - `security_sensitive=True` (or matching `auth`/`crypto`/`payment`/`security`/`audit`): **all LLM phases stay on Heavy tier** (never downgraded).",
-            "    - `files_touched > 6`: `plan` and `edit` escalate to **Heavy** tier.",
+            "    - `files_touched > 6`: `plan` escalates to **Heavy** tier while `edit` remains on **Standard** tier (matching `core/skills/goat-router/SKILL.md`: Pro Plan + Flash Edit).",
             "    - `escalated=True`: `review` (failure fix & review) escalates to **Heavy** tier.",
             "",
             "### 3. Reproducibility",
@@ -320,6 +349,14 @@ def render_markdown(report: dict[str, Any]) -> str:
             "```bash",
             "python3 benchmarks/run_benchmark.py --write-report docs/benchmarks/BENCHMARK-v0.1.md",
             "```",
+            "",
+            "### 4. Substituting Live Measured Telemetry",
+            "",
+            "The committed `v0.1.0` dataset (`benchmarks/tasks.json`) stores deterministic modeled task profiles (`\"telemetry_mode\": \"deterministic_modeled_simulation\"`, `\"source_run\": null`, `\"commit_sha\": null`), **not** live API telemetry. To record a manual live benchmark run:",
+            "",
+            "1. Set top-level `\"telemetry_mode\": \"live_measured\"` in `benchmarks/tasks.json`.",
+            "2. Populate `\"source_run\"` (workflow/CI run ID or URL) and `\"commit_sha\"` (tested git commit SHA) at the top level and/or on each measured task entry.",
+            "3. Replace each task's `phases.<phase>.{input,cached_input,output}` counts with measured API usage tokens, then regenerate this report with `python3 benchmarks/run_benchmark.py --write-report docs/benchmarks/BENCHMARK-v0.1.md`.",
             "",
             "## Per-Task Comparison",
             "",
