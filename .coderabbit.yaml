@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-language: "pt-BR"
+language: "en-US"
 
 reviews:
-  profile: "assertive"
+  profile: "chill"
   high_level_summary: true
   request_changes_workflow: false
-  collapse_walkthrough: false
+  collapse_walkthrough: true
 
   auto_review:
     enabled: true
