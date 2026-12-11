@@ -274,6 +274,226 @@ else:
 PY
 }
 
+manage_claude_settings() {
+  local action="$1"
+  local settings_file="$2"
+  local backup_file="${settings_file}.bak"
+
+  if [[ "$action" == "uninstall" && -e "$backup_file" ]]; then
+    if [[ "$DRY_RUN" == true ]]; then
+      echo "[dry-run] restore $backup_file -> $settings_file"
+    else
+      mkdir -p "$(dirname "$settings_file")"
+      mv "$backup_file" "$settings_file"
+    fi
+    return 0
+  fi
+
+  if [[ ( "$action" == "uninstall" || "$action" == "validate" ) && ! -e "$settings_file" ]]; then
+    return 0
+  fi
+
+  python3 - "$action" "$settings_file" "$backup_file" "$DRY_RUN" <<'PY'
+import json
+import pathlib
+import shutil
+import sys
+
+action, settings_raw, backup_raw, dry_run_raw = sys.argv[1:5]
+dry_run = dry_run_raw == "true"
+settings_path = pathlib.Path(settings_raw)
+backup_path = pathlib.Path(backup_raw)
+
+HOOK_COMMAND = "python3 ~/.claude/hooks/enforce_subagent_model.py"
+QUOTA_HOOK = {"type": "command", "command": HOOK_COMMAND}
+QUOTA_ENTRY = {"matcher": "Agent|Task", "hooks": [QUOTA_HOOK]}
+
+
+def is_quota_hook_item(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("command"), str)
+        and "enforce_subagent_model.py" in item["command"]
+    )
+
+
+def entry_has_quota_hook(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("hooks"), list)
+        and any(is_quota_hook_item(item) for item in entry["hooks"])
+    )
+
+
+def load_settings() -> dict:
+    try:
+        raw = settings_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid JSON in {settings_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"expected JSON object root in {settings_path}")
+    if "hooks" in data and not isinstance(data["hooks"], dict):
+        raise ValueError(f"expected 'hooks' to be a JSON object in {settings_path}")
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict) and "PreToolUse" in hooks and not isinstance(hooks["PreToolUse"], list):
+        raise ValueError(f"expected 'hooks.PreToolUse' to be a JSON array in {settings_path}")
+    return data
+
+
+if action == "check":
+    if not settings_path.is_file():
+        print(f"missing settings.json: {settings_path}")
+        sys.exit(1)
+    try:
+        data = load_settings()
+    except ValueError as exc:
+        print(str(exc))
+        sys.exit(1)
+    pre_tool_use = data.get("hooks", {}).get("PreToolUse", [])
+    if not any(entry_has_quota_hook(entry) for entry in pre_tool_use):
+        print(f"missing PreToolUse hook in {settings_path}")
+        sys.exit(1)
+    sys.exit(0)
+
+if action == "validate":
+    if settings_path.exists():
+        try:
+            load_settings()
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+    sys.exit(0)
+
+if action == "install":
+    if not settings_path.exists():
+        data = {"hooks": {"PreToolUse": [QUOTA_ENTRY]}}
+        if dry_run:
+            print(f"[dry-run] create {settings_path} with Quota Router PreToolUse hook")
+            sys.exit(0)
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        sys.exit(0)
+
+    try:
+        data = load_settings()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    hooks = data.setdefault("hooks", {})
+    pre_tool_use = hooks.setdefault("PreToolUse", [])
+    has_existing = any(entry_has_quota_hook(entry) for entry in pre_tool_use)
+
+    if not has_existing and not backup_path.exists():
+        if dry_run:
+            print(f"[dry-run] backup {settings_path} -> {backup_path}")
+        else:
+            shutil.copy2(settings_path, backup_path)
+
+    changed = False
+    if not has_existing:
+        pre_tool_use.append(QUOTA_ENTRY)
+        changed = True
+    else:
+        new_pre_tool_use = []
+        seen_quota = False
+        for entry in pre_tool_use:
+            if not entry_has_quota_hook(entry):
+                new_pre_tool_use.append(entry)
+                continue
+            non_quota = [item for item in entry["hooks"] if not is_quota_hook_item(item)]
+            if not non_quota:
+                if not seen_quota:
+                    if entry != QUOTA_ENTRY:
+                        changed = True
+                    new_pre_tool_use.append(QUOTA_ENTRY)
+                    seen_quota = True
+                else:
+                    changed = True
+            else:
+                updated_hooks = []
+                entry_quota_added = False
+                for item in entry["hooks"]:
+                    if is_quota_hook_item(item):
+                        if not seen_quota and not entry_quota_added:
+                            if item != QUOTA_HOOK:
+                                changed = True
+                            updated_hooks.append(QUOTA_HOOK)
+                            seen_quota = True
+                            entry_quota_added = True
+                        else:
+                            changed = True
+                    else:
+                        updated_hooks.append(item)
+                updated_entry = dict(entry)
+                updated_entry["hooks"] = updated_hooks
+                new_pre_tool_use.append(updated_entry)
+        hooks["PreToolUse"] = new_pre_tool_use
+
+    if dry_run:
+        if changed:
+            print(f"[dry-run] merge Quota Router PreToolUse hook into {settings_path}")
+        else:
+            print(f"[dry-run] Quota Router PreToolUse hook already registered in {settings_path}")
+        sys.exit(0)
+
+    if changed:
+        settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    sys.exit(0)
+
+if action == "uninstall":
+    if not settings_path.exists():
+        sys.exit(0)
+    try:
+        data = load_settings()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    hooks = data.get("hooks")
+    if not hooks or "PreToolUse" not in hooks:
+        sys.exit(0)
+
+    pre_tool_use = hooks["PreToolUse"]
+    new_pre_tool_use = []
+    changed = False
+    for entry in pre_tool_use:
+        if not entry_has_quota_hook(entry):
+            new_pre_tool_use.append(entry)
+            continue
+        changed = True
+        remaining_hooks = [item for item in entry["hooks"] if not is_quota_hook_item(item)]
+        if remaining_hooks:
+            updated_entry = dict(entry)
+            updated_entry["hooks"] = remaining_hooks
+            new_pre_tool_use.append(updated_entry)
+
+    if not changed:
+        sys.exit(0)
+
+    if new_pre_tool_use:
+        hooks["PreToolUse"] = new_pre_tool_use
+    else:
+        del hooks["PreToolUse"]
+        if not hooks:
+            del data["hooks"]
+
+    if dry_run:
+        if not data:
+            print(f"[dry-run] remove empty {settings_path}")
+        else:
+            print(f"[dry-run] remove Quota Router PreToolUse hook from {settings_path}")
+        sys.exit(0)
+
+    if not data:
+        settings_path.unlink()
+    else:
+        settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    sys.exit(0)
+PY
+}
+
 install_antigravity() {
   local dst="$HOME/.gemini/config/plugins/quota-router"
   local src="$REPO_DIR/adapters/antigravity"
@@ -311,6 +531,7 @@ install_claude_code() {
   [[ -f "$base/skills/goat-router/VERSION" ]] && already_installed=true
   echo "Installing Claude Code adapter -> $base"
 
+  manage_claude_settings validate "$base/settings.json"
   backup_target "$base/skills/goat-router" "$already_installed"
   backup_target "$base/hooks/enforce_subagent_model.py" "$already_installed"
   run_cmd mkdir -p "$base/skills/goat-router" "$base/hooks"
@@ -319,8 +540,8 @@ install_claude_code() {
   run_cmd cp "$src/hooks/enforce_subagent_model.py" "$base/hooks/enforce_subagent_model.py"
   run_cmd chmod +x "$base/hooks/enforce_subagent_model.py"
   append_managed_block "$src/CLAUDE.md" "$base/CLAUDE.md"
-  echo "  ✓ Claude Code skill, hook, and CLAUDE.md policy installed (v$VERSION)."
-  echo "  ℹ See adapters/claude-code/README.md to wire the PreToolUse hook in ~/.claude/settings.json."
+  manage_claude_settings install "$base/settings.json"
+  echo "  ✓ Claude Code skill, hook, CLAUDE.md policy, and settings.json hook installed (v$VERSION)."
 }
 
 install_codex() {
@@ -366,6 +587,7 @@ uninstall_claude_code() {
   remove_and_restore_target "$base/skills/goat-router"
   remove_and_restore_target "$base/hooks/enforce_subagent_model.py"
   uninstall_policy_file "$base/CLAUDE.md"
+  manage_claude_settings uninstall "$base/settings.json"
   echo "  ✓ Claude Code adapter uninstalled."
 }
 
@@ -389,7 +611,8 @@ check_target() {
   local name="$1"
   local version_file="$2"
   local policy_file="$3"
-  shift 3
+  local extra_error="$4"
+  shift 4
   local required_files=("$@")
   local missing=()
 
@@ -405,6 +628,10 @@ check_target() {
     elif ! grep -Fq "$START_MARKER" "$policy_file" 2>/dev/null || ! grep -Fq "$END_MARKER" "$policy_file" 2>/dev/null; then
       missing+=("missing managed block in $policy_file")
     fi
+  fi
+
+  if [[ -n "$extra_error" ]]; then
+    missing+=("$extra_error")
   fi
 
   local installed_ver=""
@@ -426,13 +653,23 @@ check_target() {
   fi
 }
 
+check_claude_code() {
+  local base="$HOME/.claude"
+  local settings_err=""
+  settings_err="$(manage_claude_settings check "$base/settings.json" 2>&1)" || true
+  check_target "claude-code" "$base/skills/goat-router/VERSION" "$base/CLAUDE.md" "$settings_err" \
+    "$base/skills/goat-router/SKILL.md" \
+    "$base/skills/goat-router/VERSION" \
+    "$base/hooks/enforce_subagent_model.py"
+}
+
 check_all_selected() {
   local ok=true
   echo "Checking Quota Router installation (expected version: ${VERSION:-unknown})..."
 
   if [[ "$TARGET_ANTIGRAVITY" == true ]]; then
     local dst="$HOME/.gemini/config/plugins/quota-router"
-    check_target "antigravity" "$dst/VERSION" "" \
+    check_target "antigravity" "$dst/VERSION" "" "" \
       "$dst/plugin.json" \
       "$dst/hooks.json" \
       "$dst/rules/AGENTS.md" \
@@ -443,23 +680,19 @@ check_all_selected() {
   fi
 
   if [[ "$TARGET_CLAUDE_CODE" == true ]]; then
-    local base="$HOME/.claude"
-    check_target "claude-code" "$base/skills/goat-router/VERSION" "$base/CLAUDE.md" \
-      "$base/skills/goat-router/SKILL.md" \
-      "$base/skills/goat-router/VERSION" \
-      "$base/hooks/enforce_subagent_model.py" || ok=false
+    check_claude_code || ok=false
   fi
 
   if [[ "$TARGET_CODEX" == true ]]; then
     local base="$HOME/.codex"
-    check_target "codex" "$base/skills/goat-router/VERSION" "$base/AGENTS.md" \
+    check_target "codex" "$base/skills/goat-router/VERSION" "$base/AGENTS.md" "" \
       "$base/skills/goat-router/SKILL.md" \
       "$base/skills/goat-router/VERSION" || ok=false
   fi
 
   if [[ "$TARGET_OPENCODE" == true ]]; then
     local base="$HOME/.config/opencode"
-    check_target "opencode" "$base/skills/goat-router/VERSION" "$base/AGENTS.md" \
+    check_target "opencode" "$base/skills/goat-router/VERSION" "$base/AGENTS.md" "" \
       "$base/skills/goat-router/SKILL.md" \
       "$base/skills/goat-router/VERSION" || ok=false
   fi
