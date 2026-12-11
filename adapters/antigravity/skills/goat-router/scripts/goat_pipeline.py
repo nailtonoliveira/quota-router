@@ -808,7 +808,13 @@ async def run_pipeline(
             schema=REVIEW_SCHEMA,
         )
 
-    final_status = "passed" if (not effective_test_cmd or rc == 0) else "failed"
+    if not effective_test_cmd:
+        final_status = "unverified"
+    elif rc == 0:
+        final_status = "passed"
+    else:
+        final_status = "failed"
+
     final_report = {
         "status": final_status,
         "search": search_res,
@@ -818,6 +824,7 @@ async def run_pipeline(
             "command": effective_test_cmd,
             "exit_code": rc if effective_test_cmd else None,
             "output_tail": test_out,
+            "reason": None if effective_test_cmd else (test_cmd_notice or "No test_cmd provided"),
         },
         "escalation": fix_res,
         "review": review_res,

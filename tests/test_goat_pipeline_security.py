@@ -387,8 +387,11 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
                 )
             )
 
+        self.assertEqual(report["status"], "unverified")
+        self.assertIsNone(report["trace"]["test_passed"])
         self.assertEqual(report["test"]["command"], "")
         self.assertIsNone(report["test"]["exit_code"])
+        self.assertIn("allow_suggested_test_cmd is False", report["test"]["reason"])
         self.assertTrue(
             any("allow_suggested_test_cmd is False" in msg for msg in logs),
             f"Expected warning log in {logs}",
@@ -432,8 +435,10 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             )
 
         self.assertEqual(report["status"], "passed")
+        self.assertTrue(report["trace"]["test_passed"])
         self.assertEqual(report["test"]["command"], "python3 -m unittest discover -s tests")
         self.assertEqual(report["test"]["exit_code"], 0)
+        self.assertIsNone(report["test"]["reason"])
         self.assertEqual(
             [c.args[0] for c in mock_run.call_args_list],
             [
@@ -509,7 +514,11 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
                 )
             )
 
+        self.assertEqual(report["status"], "unverified")
+        self.assertIsNone(report["trace"]["test_passed"])
         self.assertEqual(report["test"]["command"], "")
+        self.assertIsNone(report["test"]["exit_code"])
+        self.assertIn("allow_suggested_test_cmd is False", report["test"]["reason"])
         review_prompts = [p for role, p in prompts if "Diff Sanity Review" in role]
         self.assertEqual(len(review_prompts), 1)
         self.assertIn("no automated tests were run in Phase 4", review_prompts[0])

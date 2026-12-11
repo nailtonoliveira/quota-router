@@ -219,6 +219,7 @@ class TestRunPipelineFlows(unittest.TestCase):
                 "command": "python3 -m unittest discover -s tests",
                 "exit_code": 0,
                 "output_tail": "Ran 3 tests\nOK",
+                "reason": None,
             },
         )
         self.assertIsNone(report["escalation"])
@@ -561,6 +562,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertEqual(report["status"], "passed")
         self.assertEqual(report["test"]["command"], "pytest -q tests/test_app.py")
         self.assertEqual(report["test"]["exit_code"], 0)
+        self.assertIsNone(report["test"]["reason"])
         self.assertTrue(report["trace"]["test_passed"])
         mock_shell.assert_called_once_with("pytest -q tests/test_app.py")
 
@@ -589,15 +591,76 @@ class TestRunPipelineFlows(unittest.TestCase):
                     )
                 )
 
-                self.assertEqual(report["status"], "passed")
+                self.assertEqual(report["status"], "unverified")
                 self.assertEqual(report["test"]["command"], "")
                 self.assertIsNone(report["test"]["exit_code"])
+                self.assertIn("Rejected LLM-suggested test command", report["test"]["reason"])
                 self.assertIsNone(report["trace"]["test_passed"])
                 self.assertTrue(
                     any("Rejected LLM-suggested test command" in msg for msg in harness.logs),
                     f"Expected rejection warning in {harness.logs}",
                 )
                 mock_shell.assert_not_called()
+
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
+    @patch.object(goat_pipeline, "run_shell")
+    def test_empty_test_cmd_without_suggestion_reports_unverified(
+        self, mock_shell: MagicMock, _mock_collect_diff: MagicMock
+    ) -> None:
+        harness = StubAgentHarness(
+            edit_responses=[
+                {
+                    "changed_files": ["app.py"],
+                    "summary": "edited",
+                    "suggested_test_cmd": "",
+                }
+            ]
+        )
+        report, _ = asyncio.run(
+            harness.run(
+                {
+                    "task": "Edit without any test command",
+                }
+            )
+        )
+
+        self.assertEqual(report["status"], "unverified")
+        self.assertIsNone(report["trace"]["test_passed"])
+        self.assertEqual(report["test"]["command"], "")
+        self.assertIsNone(report["test"]["exit_code"])
+        self.assertTrue(report["test"]["reason"])
+        self.assertEqual(report["test"]["reason"], "No test_cmd provided")
+        mock_shell.assert_not_called()
+
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
+    @patch.object(goat_pipeline, "run_shell")
+    def test_blocked_suggested_test_cmd_reports_unverified_with_opt_in_reason(
+        self, mock_shell: MagicMock, _mock_collect_diff: MagicMock
+    ) -> None:
+        harness = StubAgentHarness(
+            edit_responses=[
+                {
+                    "changed_files": ["app.py"],
+                    "summary": "edited",
+                    "suggested_test_cmd": "pytest -q tests/test_app.py",
+                }
+            ]
+        )
+        report, _ = asyncio.run(
+            harness.run(
+                {
+                    "task": "Edit with blocked suggestion",
+                    "allow_suggested_test_cmd": False,
+                }
+            )
+        )
+
+        self.assertEqual(report["status"], "unverified")
+        self.assertIsNone(report["trace"]["test_passed"])
+        self.assertEqual(report["test"]["command"], "")
+        self.assertIsNone(report["test"]["exit_code"])
+        self.assertIn("allow_suggested_test_cmd is False", report["test"]["reason"])
+        mock_shell.assert_not_called()
 
 
 class TestCollectGitDiff(unittest.TestCase):
