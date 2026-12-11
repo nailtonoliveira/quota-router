@@ -6,13 +6,20 @@ import subprocess
 import sys
 import unittest
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOK_PATH = (
-    pathlib.Path(__file__).resolve().parents[1]
+    REPO_ROOT
     / "adapters"
     / "claude-code"
     / "hooks"
     / "enforce_subagent_model.py"
 )
+TIERS = json.loads((REPO_ROOT / "core" / "tiers.json").read_text(encoding="utf-8"))[
+    "claude-code"
+]
+LIGHTWEIGHT = TIERS["lightweight"]
+STANDARD = TIERS["standard"]
+HEAVY = TIERS["heavy"]
 
 
 def run_hook(payload: dict) -> dict | None:
@@ -40,7 +47,7 @@ class TestClaudeCodeHook(unittest.TestCase):
         )
         self.assertIsNotNone(out)
         updated = out["hookSpecificOutput"]["updatedInput"]
-        self.assertEqual(updated["model"], "haiku")
+        self.assertEqual(updated["model"], LIGHTWEIGHT)
         self.assertEqual(updated["description"], "Find API routes")
 
     def test_routes_test_subagent_to_sonnet(self) -> None:
@@ -54,7 +61,7 @@ class TestClaudeCodeHook(unittest.TestCase):
             }
         )
         self.assertIsNotNone(out)
-        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["model"], "sonnet")
+        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["model"], STANDARD)
 
     def test_respects_explicit_opus_escalation(self) -> None:
         out = run_hook(
@@ -63,7 +70,7 @@ class TestClaudeCodeHook(unittest.TestCase):
                 "tool_input": {
                     "subagent_type": "Explore",
                     "description": "Deep concurrency audit",
-                    "model": "opus",
+                    "model": HEAVY,
                 },
             }
         )
@@ -134,7 +141,7 @@ class TestClaudeCodeHook(unittest.TestCase):
         self.assertIsNotNone(out_scan_logs)
         self.assertEqual(
             out_scan_logs["hookSpecificOutput"]["updatedInput"]["model"],
-            "haiku",
+            LIGHTWEIGHT,
         )
 
         out_explore = run_hook(
@@ -149,7 +156,7 @@ class TestClaudeCodeHook(unittest.TestCase):
         self.assertIsNotNone(out_explore)
         self.assertEqual(
             out_explore["hookSpecificOutput"]["updatedInput"]["model"],
-            "haiku",
+            LIGHTWEIGHT,
         )
 
         out_author = run_hook(
@@ -164,7 +171,7 @@ class TestClaudeCodeHook(unittest.TestCase):
         self.assertIsNotNone(out_author)
         self.assertEqual(
             out_author["hookSpecificOutput"]["updatedInput"]["model"],
-            "haiku",
+            LIGHTWEIGHT,
         )
 
 

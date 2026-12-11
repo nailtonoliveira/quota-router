@@ -6,13 +6,20 @@ import subprocess
 import sys
 import unittest
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOK_PATH = (
-    pathlib.Path(__file__).resolve().parents[1]
+    REPO_ROOT
     / "adapters"
     / "antigravity"
     / "scripts"
     / "enforce_subagent_model.py"
 )
+TIERS = json.loads((REPO_ROOT / "core" / "tiers.json").read_text(encoding="utf-8"))[
+    "antigravity"
+]
+LIGHTWEIGHT = TIERS["lightweight"]
+STANDARD = TIERS["standard"]
+HEAVY = TIERS["heavy"]
 
 
 def run_hook(payload: dict) -> dict:
@@ -41,7 +48,7 @@ class TestAntigravityHook(unittest.TestCase):
             }
         )
         self.assertEqual(out["decision"], "allow")
-        self.assertEqual(out["overwrite"], {"Model": "flash"})
+        self.assertEqual(out["overwrite"], {"Model": STANDARD})
 
     def test_downgrades_scanner_research_to_flash_lite(self) -> None:
         out = run_hook(
@@ -56,7 +63,7 @@ class TestAntigravityHook(unittest.TestCase):
             }
         )
         self.assertEqual(out["decision"], "allow")
-        self.assertEqual(out["overwrite"], {"Model": "flash_lite"})
+        self.assertEqual(out["overwrite"], {"Model": LIGHTWEIGHT})
 
     def test_respects_explicit_pro_escalation(self) -> None:
         out = run_hook(
@@ -66,7 +73,7 @@ class TestAntigravityHook(unittest.TestCase):
                     "args": {
                         "TypeName": "self",
                         "Role": "Security Auditor",
-                        "Model": "pro",
+                        "Model": HEAVY,
                     },
                 }
             }
@@ -125,7 +132,7 @@ class TestAntigravityHook(unittest.TestCase):
             }
         )
         self.assertEqual(out["decision"], "allow")
-        self.assertEqual(out["overwrite"], {"Model": "flash"})
+        self.assertEqual(out["overwrite"], {"Model": STANDARD})
 
     def test_security_blocklist_never_downgraded(self) -> None:
         cases = [
@@ -166,7 +173,7 @@ class TestAntigravityHook(unittest.TestCase):
                 }
             }
         )
-        self.assertEqual(out_lite["overwrite"], {"Model": "flash_lite"})
+        self.assertEqual(out_lite["overwrite"], {"Model": LIGHTWEIGHT})
 
         out_flash = run_hook(
             {
@@ -180,7 +187,7 @@ class TestAntigravityHook(unittest.TestCase):
                 }
             }
         )
-        self.assertEqual(out_flash["overwrite"], {"Model": "flash"})
+        self.assertEqual(out_flash["overwrite"], {"Model": STANDARD})
 
         out_author = run_hook(
             {
@@ -194,7 +201,7 @@ class TestAntigravityHook(unittest.TestCase):
                 }
             }
         )
-        self.assertEqual(out_author["overwrite"], {"Model": "flash"})
+        self.assertEqual(out_author["overwrite"], {"Model": STANDARD})
 
 
 if __name__ == "__main__":
