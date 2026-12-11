@@ -26,7 +26,7 @@ Para evitar afirmações sem comprovação, o Quota Router inclui um **benchmark
 | Métrica | Baseline (Tudo no Heavy) | Quota Router | Redução Modelada |
 | :--- | ---: | ---: | ---: |
 | **Total de Tokens (N=12)** | 960,050 | 813,800 | 146,250 (15.2%) |
-| **Custo Estimado (USD)** | $1.8629 | $0.6901 | $1.1728 (63.0%) |
+| **Custo Estimado (USD)** | $1.8629 | $0.5562 | $1.3067 (70.1%) |
 
 Reproduza a tabela diretamente a partir da raiz do repositório (apenas biblioteca padrão do Python 3.10+):
 
@@ -92,7 +92,7 @@ python3 -m unittest discover -s tests -v
 ./install.sh --uninstall --all
 ```
 
-> **Backups e Reversibilidade:** Antes de sobrescrever um destino existente ou adicionar um bloco de política gerenciado, o `install.sh` cria um backup `.bak` ao lado do arquivo original. Executar `./install.sh --uninstall` remove os artefatos instalados, limpa os blocos gerenciados e restaura os backups `.bak` automaticamente.
+> **Backups e Reversibilidade:** Antes de sobrescrever um destino existente ou adicionar um bloco de política gerenciado, o `install.sh` cria um backup `.bak` ao lado do arquivo original. Executar `./install.sh --uninstall --all` (ou informar uma flag de destino como `--antigravity`, `--claude-code`, `--codex` ou `--opencode`) remove os artefatos instalados, limpa os blocos gerenciados e restaura os backups `.bak` automaticamente.
 
 > **Nota para Claude Code:** Após rodar `./install.sh --claude-code`, conecte o hook opcional `PreToolUse` no seu `~/.claude/settings.json` conforme explicado em [adapters/claude-code/README.md](adapters/claude-code/README.md).
 
@@ -169,7 +169,7 @@ No **Claude Code / Codex / OpenCode**, acione a skill `goat-router` passando a t
 **Não** passe uma tarefa pelo pipeline `goat-router` quando:
 - **Edições triviais de 1–2 linhas:** Uma edição direta em um único turno é mais rápida e barata do que abrir várias fases de pipeline.
 - **Perguntas puras (Q&A) ou explicações somente leitura:** Nenhuma alteração de arquivo ou execução de teste é necessária.
-- **Alterações sensíveis de segurança (`auth`, `crypto`, `payment`, `security`, `audit`):** Mantenha diretamente no tier de fronteira/pesado (o hook `PreToolUse` e a lista de bloqueio de segurança do pipeline evitam rebaixar essas tarefas).
+- **Alterações sensíveis de segurança (`auth`, `crypto`, `payment`, `security`, `audit`):** **Não** execute essas tarefas pelo `goat-router` — o `goat_pipeline.py` não aplica lista de bloqueio de segurança e ainda executa Search no `flash_lite` e Edit no `flash` (apenas os hooks `PreToolUse` de subagentes aplicam a lista de bloqueio de segurança). Execute alterações críticas de segurança diretamente no tier de fronteira/pesado.
 - **Tarefas sem verificação automatizada:** Sem um comando de teste, lint, typecheck ou build para validar o resultado, a Fase 4 não consegue comprovar a corretude de forma determinística.
 
 ---

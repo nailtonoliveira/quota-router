@@ -38,9 +38,11 @@ class TestReadmeCompliance(unittest.TestCase):
             "benchmarks/run_benchmark.py",
             "960,050",
             "813,800",
+            "15.2%",
             "$1.8629",
-            "$0.6901",
-            "63.0%",
+            "$0.5562",
+            "$1.3067",
+            "70.1%",
         )
         for name, text in self.texts.items():
             for token in required_tokens:
@@ -48,11 +50,25 @@ class TestReadmeCompliance(unittest.TestCase):
                     self.assertIn(token, text)
 
     def test_quickstart_install_check_uninstall_and_dry_run(self) -> None:
-        required_flags = ("--dry-run", "--check", "--uninstall", ".bak", "3.10")
+        required_flags = (
+            "--dry-run",
+            "--check",
+            "./install.sh --uninstall --all",
+            ".bak",
+            "3.10",
+        )
+        bare_uninstall_pattern = re.compile(
+            r"\./install\.sh\s+--uninstall(?!\s+--(?:all|antigravity|claude-code|codex|opencode)\b)"
+        )
         for name, text in self.texts.items():
             for flag in required_flags:
                 with self.subTest(readme=name, flag=flag):
                     self.assertIn(flag, text)
+            with self.subTest(readme=name, check="no_bare_uninstall"):
+                self.assertIsNone(
+                    bare_uninstall_pattern.search(text),
+                    msg=f"{name} must not contain bare ./install.sh --uninstall without a target flag",
+                )
 
     def test_opt_in_security_note_present(self) -> None:
         for name, text in self.texts.items():
@@ -63,6 +79,11 @@ class TestReadmeCompliance(unittest.TestCase):
     def test_when_not_to_use_section_present(self) -> None:
         self.assertIn("## When NOT to Use", self.texts["README.md"])
         self.assertIn("## Quando NÃO usar", self.texts["README.pt-BR.md"])
+        self.assertNotIn("pipeline security blocklist", self.texts["README.md"].lower())
+        self.assertNotIn(
+            "lista de bloqueio de segurança do pipeline",
+            self.texts["README.pt-BR.md"].lower(),
+        )
 
     def test_official_repo_vs_forks_and_release_checksums(self) -> None:
         for name, text in self.texts.items():

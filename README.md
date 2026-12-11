@@ -26,7 +26,7 @@ To avoid unverified claims, Quota Router includes a reproducible **N=12 determin
 | Metric | Baseline (All-Heavy) | Quota Router | Modeled Reduction |
 | :--- | ---: | ---: | ---: |
 | **Total Tokens (N=12)** | 960,050 | 813,800 | 146,250 (15.2%) |
-| **Estimated Cost (USD)** | $1.8629 | $0.6901 | $1.1728 (63.0%) |
+| **Estimated Cost (USD)** | $1.8629 | $0.5562 | $1.3067 (70.1%) |
 
 Reproduce the table directly from the repository root (Python 3.10+ stdlib only):
 
@@ -92,7 +92,7 @@ python3 -m unittest discover -s tests -v
 ./install.sh --uninstall --all
 ```
 
-> **Backups & Reversibility:** Before overwriting an existing target or appending a managed policy block, `install.sh` creates a `.bak` backup alongside the target. Running `./install.sh --uninstall` removes installed artifacts, strips managed policy blocks, and restores any `.bak` backups automatically.
+> **Backups & Reversibility:** Before overwriting an existing target or appending a managed policy block, `install.sh` creates a `.bak` backup alongside the target. Running `./install.sh --uninstall --all` (or specifying a target flag such as `--antigravity`, `--claude-code`, `--codex`, or `--opencode`) removes installed artifacts, strips managed policy blocks, and restores any `.bak` backups automatically.
 
 > **Note for Claude Code:** After running `./install.sh --claude-code`, wire the optional `PreToolUse` hook in `~/.claude/settings.json` as shown in [adapters/claude-code/README.md](adapters/claude-code/README.md).
 
@@ -169,7 +169,7 @@ In **Claude Code / Codex / OpenCode**, invoke the `goat-router` skill with your 
 Do **not** route a task through the multi-stage `goat-router` pipeline when:
 - **Trivial 1–2 line edits:** A direct single-turn edit is faster and cheaper than spawning multiple pipeline phases.
 - **Pure Q&A or read-only explanation:** No file changes or test runs are needed.
-- **Security-sensitive changes (`auth`, `crypto`, `payment`, `security`, `audit`):** Keep these directly on the heavy/frontier tier (the `PreToolUse` hook and pipeline security blocklist avoid downgrading them).
+- **Security-sensitive changes (`auth`, `crypto`, `payment`, `security`, `audit`):** Do **not** run these through `goat-router` — `goat_pipeline.py` does not enforce a security blocklist and still runs Search on `flash_lite` and Edit on `flash` (only the `PreToolUse` subagent hooks enforce the security blocklist). Run security-critical changes directly on the heavy/frontier tier instead.
 - **Tasks without automated verification:** If no test, lint, typecheck, or build command can validate the result, Phase 4 cannot verify correctness deterministically.
 
 ---
