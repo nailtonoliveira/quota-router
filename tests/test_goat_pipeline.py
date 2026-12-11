@@ -662,6 +662,34 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertIn("allow_suggested_test_cmd is False", report["test"]["reason"])
         mock_shell.assert_not_called()
 
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
+    @patch.object(
+        goat_pipeline,
+        "run_shell",
+        return_value=(127, "Command not found: missing-runner"),
+    )
+    def test_missing_test_executable_rc_127_reports_unverified(
+        self, mock_shell: MagicMock, _mock_collect_diff: MagicMock
+    ) -> None:
+        harness = StubAgentHarness()
+        report, _ = asyncio.run(
+            harness.run(
+                {
+                    "task": "Run missing test executable",
+                    "test_cmd": "missing-runner -q",
+                    "max_flash_retries": 1,
+                }
+            )
+        )
+
+        self.assertEqual(report["status"], "unverified")
+        self.assertIsNone(report["trace"]["test_passed"])
+        self.assertEqual(report["test"]["command"], "missing-runner -q")
+        self.assertEqual(report["test"]["exit_code"], 127)
+        self.assertIsNotNone(report["test"]["reason"])
+        self.assertIn("Command not found: missing-runner", report["test"]["reason"])
+        self.assertEqual(mock_shell.call_count, 3)
+
 
 class TestCollectGitDiff(unittest.TestCase):
     @staticmethod
