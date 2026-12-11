@@ -4,8 +4,10 @@ import asyncio
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import subprocess
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from typing import Any
@@ -180,8 +182,8 @@ class TestGoatPipelineHelpers(unittest.TestCase):
 class TestRunPipelineFlows(unittest.TestCase):
     @patch.object(
         goat_pipeline,
-        "run_argv",
-        return_value=(0, "diff --git a/app.py b/app.py\n+x = 1"),
+        "collect_git_diff",
+        return_value="diff --git a/app.py b/app.py\n+x = 1",
     )
     @patch.object(goat_pipeline, "run_shell", return_value=(0, "Ran 3 tests\nOK"))
     def test_happy_path_search_plan_edit_test_review(
@@ -228,7 +230,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertIn("Scope hint: app.py", harness.agent_calls[0]["prompt"])
         self.assertEqual(json.loads(stdout_text), report)
         mock_shell.assert_called_once_with("python3 -m unittest discover -s tests")
-        mock_collect_diff.assert_called_once_with(["git", "diff"], timeout=30, max_chars=12000)
+        mock_collect_diff.assert_called_once_with(max_chars=12000)
 
     def test_high_complexity_or_risk_escalates_plan_to_pro_while_edit_stays_flash(self) -> None:
         cases = [
@@ -249,7 +251,7 @@ class TestRunPipelineFlows(unittest.TestCase):
                 )
                 with (
                     patch.object(goat_pipeline, "run_shell", return_value=(0, "ok")),
-                    patch.object(goat_pipeline, "run_argv", return_value=(0, "")),
+                    patch.object(goat_pipeline, "collect_git_diff", return_value=""),
                 ):
                     report, _ = asyncio.run(
                         harness.run(
@@ -275,7 +277,7 @@ class TestRunPipelineFlows(unittest.TestCase):
                 self.assertIs(harness.worker_turns[0][1], goat_pipeline.EDIT_SCHEMA)
                 self.assertIn("Implement this plan carefully.", harness.worker_turns[0][0])
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, ""))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
     @patch.object(goat_pipeline, "run_shell", return_value=(0, "ok"))
     def test_standard_complexity_keeps_plan_on_pinned_flash(
         self, _mock_shell: MagicMock, _mock_collect_diff: MagicMock
@@ -311,7 +313,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         )
         self.assertEqual(report_std["trace"]["models_used"]["plan"], "flash (pinned)")
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, ""))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
     @patch.object(
         goat_pipeline,
         "run_shell",
@@ -344,7 +346,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertEqual(mock_shell.call_count, 2)
         self.assertEqual(len(harness.worker_turns), 3)  # Plan + Edit + 1 Flash retry
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, "diff --git a/a.py b/a.py\n-1\n+2"))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="diff --git a/a.py b/a.py\n-1\n+2")
     @patch.object(
         goat_pipeline,
         "run_shell",
@@ -388,7 +390,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertEqual(report["trace"]["changed_files"], ["a.py", "c.py"])
         self.assertEqual(mock_shell.call_count, 3)
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, "diff --git a/a.py b/a.py"))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="diff --git a/a.py b/a.py")
     @patch.object(
         goat_pipeline,
         "run_shell",
@@ -425,7 +427,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertEqual(report["test"]["output_tail"], "post-escalation still failing")
         self.assertEqual(mock_shell.call_count, 3)
 
-    @patch.object(goat_pipeline, "run_argv")
+    @patch.object(goat_pipeline, "collect_git_diff")
     @patch.object(goat_pipeline, "run_shell")
     def test_allow_edit_false_dry_run_stops_after_plan(
         self, mock_shell: MagicMock, mock_collect_diff: MagicMock
@@ -455,7 +457,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         mock_shell.assert_not_called()
         mock_collect_diff.assert_not_called()
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, ""))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
     @patch.object(
         goat_pipeline,
         "run_shell",
@@ -493,7 +495,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertIn("(exit 124)", escalate_calls[0]["prompt"])
         self.assertEqual(mock_shell.call_count, 2)
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, "diff --git a/x b/x\n+1"))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="diff --git a/x b/x\n+1")
     @patch.object(goat_pipeline, "run_shell", return_value=(0, "ok"))
     def test_run_diff_review_false_skips_review(
         self, _mock_shell: MagicMock, _mock_collect_diff: MagicMock
@@ -513,7 +515,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertIsNone(report["review"])
         self.assertNotIn("review", report["trace"]["models_used"])
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, "   \n"))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="   \n")
     @patch.object(goat_pipeline, "run_shell", return_value=(0, "ok"))
     def test_empty_diff_skips_review(
         self, _mock_shell: MagicMock, _mock_collect_diff: MagicMock
@@ -533,7 +535,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertIsNone(report["review"])
         self.assertNotIn("review", report["trace"]["models_used"])
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, ""))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
     @patch.object(goat_pipeline, "run_shell", return_value=(0, "2 passed"))
     def test_allow_suggested_test_cmd_valid_runner_executes_test(
         self, mock_shell: MagicMock, _mock_collect_diff: MagicMock
@@ -562,7 +564,7 @@ class TestRunPipelineFlows(unittest.TestCase):
         self.assertTrue(report["trace"]["test_passed"])
         mock_shell.assert_called_once_with("pytest -q tests/test_app.py")
 
-    @patch.object(goat_pipeline, "run_argv", return_value=(0, ""))
+    @patch.object(goat_pipeline, "collect_git_diff", return_value="")
     @patch.object(goat_pipeline, "run_shell")
     def test_allow_suggested_test_cmd_invalid_runner_logs_warning_and_skips(
         self, mock_shell: MagicMock, _mock_collect_diff: MagicMock
@@ -596,6 +598,261 @@ class TestRunPipelineFlows(unittest.TestCase):
                     f"Expected rejection warning in {harness.logs}",
                 )
                 mock_shell.assert_not_called()
+
+
+class TestCollectGitDiff(unittest.TestCase):
+    @staticmethod
+    def _sanitized_git_env() -> dict[str, str]:
+        env = os.environ.copy()
+        for var in goat_pipeline.GIT_ENV_OVERRIDES:
+            env.pop(var, None)
+        return env
+
+    def _init_temp_repo(self, repo_dir: pathlib.Path) -> None:
+        git_env = self._sanitized_git_env()
+        for cmd in (
+            ["git", "init"],
+            ["git", "config", "user.name", "Test User"],
+            ["git", "config", "user.email", "test@example.com"],
+        ):
+            subprocess.run(
+                cmd, cwd=repo_dir, env=git_env, check=True, capture_output=True, text=True
+            )
+
+        (repo_dir / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        (repo_dir / "tracked.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", ".gitignore", "tracked.py"],
+            cwd=repo_dir,
+            env=git_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "initial commit"],
+            cwd=repo_dir,
+            env=git_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_collect_git_diff_includes_tracked_and_untracked_without_mutating_index(
+        self,
+    ) -> None:
+        git_env = self._sanitized_git_env()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            (repo_dir / "tracked.py").write_text("x = 2\n", encoding="utf-8")
+            (repo_dir / "new_module.py").write_text(
+                "def greet() -> str:\n    return 'hi'\n", encoding="utf-8"
+            )
+            (repo_dir / "ignored.log").write_text("ignore me\n", encoding="utf-8")
+
+            diff = goat_pipeline.collect_git_diff(cwd=str(repo_dir))
+
+            self.assertIn("diff --git a/tracked.py b/tracked.py", diff)
+            self.assertIn("+x = 2", diff)
+            self.assertIn("--- /dev/null", diff)
+            self.assertIn("+++ b/new_module.py", diff)
+            self.assertIn("+def greet() -> str:", diff)
+            self.assertNotIn("ignored.log", diff)
+
+            cached = subprocess.run(
+                ["git", "diff", "--cached"],
+                cwd=repo_dir,
+                env=git_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cached.stdout, "")
+
+            status = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=repo_dir,
+                env=git_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("?? new_module.py", status.stdout.splitlines())
+
+    def test_collect_git_diff_skips_binary_untracked_files_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            (repo_dir / "blob.bin").write_bytes(b"\x00\xff\xfe\x80binary")
+            (repo_dir / "notes.txt").write_text("hello\n", encoding="utf-8")
+
+            diff = goat_pipeline.collect_git_diff(cwd=str(repo_dir))
+
+            self.assertIn("+++ b/notes.txt", diff)
+            self.assertIn("+hello", diff)
+            self.assertNotIn("blob.bin", diff)
+
+    def test_collect_git_diff_respects_max_chars_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            (repo_dir / "big.txt").write_text("x" * 500 + "\n", encoding="utf-8")
+
+            self.assertEqual(goat_pipeline.collect_git_diff(max_chars=0, cwd=str(repo_dir)), "")
+            truncated = goat_pipeline.collect_git_diff(max_chars=120, cwd=str(repo_dir))
+            self.assertTrue(truncated.startswith("...[truncated]\n"))
+            self.assertEqual(len(truncated), len("...[truncated]\n") + 120)
+
+    def test_collect_git_diff_untracked_symlink_does_not_leak_target_content(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as repo_tmpdir,
+            tempfile.TemporaryDirectory() as outside_tmpdir,
+        ):
+            repo_dir = pathlib.Path(repo_tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            secret_file = pathlib.Path(outside_tmpdir) / "private.txt"
+            secret_file.write_text("TOP_SECRET_OUTSIDE_REPO\n", encoding="utf-8")
+            (repo_dir / "leak_link").symlink_to(secret_file)
+
+            diff = goat_pipeline.collect_git_diff(cwd=str(repo_dir))
+
+            self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", diff)
+            self.assertIn("new file mode 120000", diff)
+            self.assertIn("+++ b/leak_link", diff)
+            self.assertIn(f"+{secret_file}", diff)
+
+    def test_collect_git_diff_includes_spaces_and_non_ascii_untracked_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            (repo_dir / "café notes.txt").write_text("bonjour\n", encoding="utf-8")
+
+            diff = goat_pipeline.collect_git_diff(cwd=str(repo_dir))
+
+            self.assertIn("+++ b/café notes.txt", diff)
+            self.assertIn("+bonjour", diff)
+
+    def test_collect_git_diff_large_untracked_file_bounded_read_and_budget_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            (repo_dir / "a_large.txt").write_text(("a" * 99 + "\n") * 25000, encoding="utf-8")
+            (repo_dir / "z_later.txt").write_text("LATER_FILE_SHOULD_NOT_BE_READ\n", encoding="utf-8")
+
+            truncated = goat_pipeline.collect_git_diff(max_chars=300, cwd=str(repo_dir))
+
+            self.assertTrue(truncated.startswith("...[truncated]\n"))
+            self.assertEqual(len(truncated), len("...[truncated]\n") + 300)
+            self.assertNotIn("LATER_FILE_SHOULD_NOT_BE_READ", truncated)
+            self.assertNotIn("z_later.txt", truncated)
+
+    def test_collect_git_diff_ls_files_not_truncated_by_many_binary_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+
+            (repo_dir / "a_small.txt").write_text("hi\n", encoding="utf-8")
+            for idx in range(25):
+                (repo_dir / f"z_binary_artifact_{idx:02d}.bin").write_bytes(b"\x00\xff")
+
+            diff = goat_pipeline.collect_git_diff(max_chars=150, cwd=str(repo_dir))
+
+            self.assertIn("+++ b/a_small.txt", diff)
+            self.assertIn("+hi", diff)
+
+    def test_collect_git_diff_explicit_cwd_ignores_inherited_git_dir(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp_a,
+            tempfile.TemporaryDirectory() as tmp_b,
+        ):
+            repo_a = pathlib.Path(tmp_a)
+            repo_b = pathlib.Path(tmp_b)
+            self._init_temp_repo(repo_a)
+            self._init_temp_repo(repo_b)
+
+            (repo_a / "a_only.txt").write_text("from repo a\n", encoding="utf-8")
+            (repo_b / "tracked.py").write_text("x = 2\n", encoding="utf-8")
+            (repo_b / "b_only.txt").write_text("from repo b\n", encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "GIT_DIR": str(repo_a / ".git"),
+                    "GIT_WORK_TREE": str(repo_a),
+                },
+            ):
+                diff = goat_pipeline.collect_git_diff(cwd=str(repo_b))
+
+            self.assertIn("+x = 2", diff)
+            self.assertIn("+++ b/b_only.txt", diff)
+            self.assertIn("+from repo b", diff)
+            self.assertNotIn("a_only.txt", diff)
+
+    def test_phase5_review_and_pro_escalation_receive_untracked_file_diff(self) -> None:
+        git_env = self._sanitized_git_env()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = pathlib.Path(tmpdir)
+            self._init_temp_repo(repo_dir)
+            (repo_dir / "untracked_fix.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+            orig_cwd = os.getcwd()
+            with patch.dict(os.environ, git_env, clear=True):
+                os.chdir(repo_dir)
+                try:
+                    review_harness = StubAgentHarness()
+                    with patch.object(goat_pipeline, "run_shell", return_value=(0, "ok")):
+                        review_report, _ = asyncio.run(
+                            review_harness.run({"task": "Add constant", "test_cmd": "pytest -q"})
+                        )
+                    self.assertEqual(review_report["status"], "passed")
+                    review_calls = [
+                        c
+                        for c in review_harness.agent_calls
+                        if c["kwargs"].get("schema") is goat_pipeline.REVIEW_SCHEMA
+                    ]
+                    self.assertEqual(len(review_calls), 1)
+                    self.assertIn("--- /dev/null", review_calls[0]["prompt"])
+                    self.assertIn("+++ b/untracked_fix.py", review_calls[0]["prompt"])
+                    self.assertIn("+VALUE = 42", review_calls[0]["prompt"])
+
+                    esc_harness = StubAgentHarness()
+                    with patch.object(
+                        goat_pipeline,
+                        "run_shell",
+                        side_effect=[(1, "AssertionError"), (0, "passed")],
+                    ):
+                        esc_report, _ = asyncio.run(
+                            esc_harness.run({"task": "Fix failure", "test_cmd": "pytest -q"})
+                        )
+                    self.assertTrue(esc_report["trace"]["escalated"])
+                    fix_calls = [
+                        c
+                        for c in esc_harness.agent_calls
+                        if c["kwargs"].get("schema") is goat_pipeline.FIX_SCHEMA
+                    ]
+                    self.assertEqual(len(fix_calls), 1)
+                    self.assertIn("--- /dev/null", fix_calls[0]["prompt"])
+                    self.assertIn("+++ b/untracked_fix.py", fix_calls[0]["prompt"])
+                    self.assertIn("+VALUE = 42", fix_calls[0]["prompt"])
+                finally:
+                    os.chdir(orig_cwd)
+
+            status = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=repo_dir,
+                env=git_env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("?? untracked_fix.py", status.stdout.splitlines())
 
 
 if __name__ == "__main__":

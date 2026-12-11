@@ -37,6 +37,7 @@ class TestGoatPipelineImportAndValidation(unittest.TestCase):
         self.assertTrue(callable(goat_pipeline.resolve_test_cmd))
         self.assertTrue(callable(goat_pipeline.run_shell))
         self.assertTrue(callable(goat_pipeline.run_argv))
+        self.assertTrue(callable(goat_pipeline.collect_git_diff))
         self.assertTrue(callable(goat_pipeline.run_pipeline))
 
     def test_suggested_test_cmd_blocked_by_default(self) -> None:
@@ -394,7 +395,10 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
         )
         self.assertEqual(
             [c.args[0] for c in mock_run.call_args_list],
-            [["git", "diff"]],
+            [
+                ["git", "diff"],
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+            ],
         )
         for call in mock_run.call_args_list:
             self.assertFalse(call.kwargs["shell"])
@@ -435,6 +439,7 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             [
                 ["python3", "-m", "unittest", "discover", "-s", "tests"],
                 ["git", "diff"],
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
             ],
         )
         for call in mock_run.call_args_list:
@@ -476,6 +481,7 @@ class TestPipelineExecutionSecurity(unittest.TestCase):
             [
                 ["pytest", "-q", "tests/test_ok.py"],
                 ["git", "diff"],
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
             ],
         )
         for call in mock_run.call_args_list:
@@ -651,6 +657,10 @@ class TestSecretRedaction(unittest.TestCase):
             if argv == ["git", "diff"]:
                 return subprocess.CompletedProcess(
                     args=argv, returncode=0, stdout=diff_output, stderr=""
+                )
+            if argv == ["git", "ls-files", "-z", "--others", "--exclude-standard"]:
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0, stdout="", stderr=""
                 )
             return next(effects)
 
