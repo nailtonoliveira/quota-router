@@ -1,5 +1,6 @@
 """Automated tests for install.sh (install, --check, --uninstall, --dry-run, backups, VERSION, Python check)."""
 
+import json
 import os
 import pathlib
 import shutil
@@ -262,6 +263,350 @@ class TestInstallScript(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("Python 3.10+ is required", proc.stderr)
             self.assertEqual(snapshot_tree(home), {})
+
+    def test_claude_settings_created_checked_and_removed_when_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+
+            proc = self.run_installer("--claude-code", home=home)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(settings_path.is_file())
+            self.assertFalse((home / ".claude" / "settings.json.bak").exists())
+
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                data,
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Agent|Task",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "python3 ~/.claude/hooks/enforce_subagent_model.py",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            )
+
+            check_ok = self.run_installer("--check", "--claude-code", home=home)
+            self.assertEqual(check_ok.returncode, 0, check_ok.stdout + check_ok.stderr)
+
+            uninstall = self.run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+            self.assertFalse(settings_path.exists())
+
+            check_after_uninstall = self.run_installer("--check", "--claude-code", home=home)
+            self.assertNotEqual(check_after_uninstall.returncode, 0)
+            self.assertIn("settings.json", check_after_uninstall.stdout)
+
+            # Re-install and verify --check fails when PreToolUse hook is removed from settings.json
+            self.assertEqual(self.run_installer("--claude-code", home=home).returncode, 0)
+            settings_path.write_text("{}", encoding="utf-8")
+            check_missing = self.run_installer("--check", "--claude-code", home=home)
+            self.assertNotEqual(check_missing.returncode, 0)
+            self.assertIn("PreToolUse", check_missing.stdout)
+
+    def test_claude_settings_preserves_unrelated_keys_with_backup_and_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+            backup_path = home / ".claude" / "settings.json.bak"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            original_text = '{\n  "theme": "dark",\n  "model": "sonnet"\n}\n'
+            settings_path.write_text(original_text, encoding="utf-8")
+
+            proc = self.run_installer("--claude-code", home=home)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(backup_path.read_text(encoding="utf-8"), original_text)
+
+            merged = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(merged["theme"], "dark")
+            self.assertEqual(merged["model"], "sonnet")
+            self.assertEqual(len(merged["hooks"]["PreToolUse"]), 1)
+
+            # Re-install does not clobber .bak
+            self.assertEqual(self.run_installer("--claude-code", home=home).returncode, 0)
+            self.assertEqual(backup_path.read_text(encoding="utf-8"), original_text)
+
+            uninstall = self.run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+            self.assertEqual(settings_path.read_text(encoding="utf-8"), original_text)
+            self.assertFalse(backup_path.exists())
+
+    def test_claude_settings_merges_existing_pretooluse_idempotent_and_strips_without_bak(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+            backup_path = home / ".claude" / "settings.json.bak"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+
+            custom_hook = {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": "echo custom-pretool"}],
+            }
+            post_hook = [
+                {
+                    "matcher": "Write",
+                    "hooks": [{"type": "command", "command": "echo custom-posttool"}],
+                }
+            ]
+            initial = {
+                "permissions": {"allow": ["Read"]},
+                "hooks": {
+                    "PreToolUse": [custom_hook],
+                    "PostToolUse": post_hook,
+                },
+            }
+            settings_path.write_text(json.dumps(initial, indent=2) + "\n", encoding="utf-8")
+
+            first = self.run_installer("--claude-code", home=home)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second = self.run_installer("--claude-code", home=home)
+            self.assertEqual(second.returncode, 0, second.stderr)
+
+            merged = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(merged["permissions"], {"allow": ["Read"]})
+            self.assertEqual(merged["hooks"]["PostToolUse"], post_hook)
+            self.assertEqual(len(merged["hooks"]["PreToolUse"]), 2)
+            self.assertEqual(merged["hooks"]["PreToolUse"][0], custom_hook)
+            self.assertEqual(
+                merged["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+                "python3 ~/.claude/hooks/enforce_subagent_model.py",
+            )
+
+            # Remove .bak to verify surgical stripping keeps custom hooks intact
+            backup_path.unlink()
+            uninstall = self.run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+
+            after_uninstall = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(after_uninstall, initial)
+
+    def test_claude_settings_dry_run_does_not_create_or_modify_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+
+            dry_fresh = self.run_installer("--claude-code", "--dry-run", home=home)
+            self.assertEqual(dry_fresh.returncode, 0, dry_fresh.stderr)
+            self.assertFalse(settings_path.exists())
+            self.assertFalse((home / ".claude" / "settings.json.bak").exists())
+
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            original = '{"theme": "light"}\n'
+            settings_path.write_text(original, encoding="utf-8")
+            before = snapshot_tree(home)
+
+            dry_existing = self.run_installer("--claude-code", "--dry-run", home=home)
+            self.assertEqual(dry_existing.returncode, 0, dry_existing.stderr)
+            self.assertEqual(snapshot_tree(home), before)
+
+            self.assertEqual(self.run_installer("--claude-code", home=home).returncode, 0)
+            after_install = snapshot_tree(home)
+            dry_uninstall = self.run_installer("--uninstall", "--claude-code", "--dry-run", home=home)
+            self.assertEqual(dry_uninstall.returncode, 0, dry_uninstall.stderr)
+            self.assertEqual(snapshot_tree(home), after_install)
+
+    def test_claude_settings_invalid_json_and_non_object_fail_cleanly(self) -> None:
+        for bad_content in ("{not valid json", "[]\n"):
+            with tempfile.TemporaryDirectory() as tmp:
+                home = pathlib.Path(tmp)
+                settings_path = home / ".claude" / "settings.json"
+                settings_path.parent.mkdir(parents=True, exist_ok=True)
+                settings_path.write_text(bad_content, encoding="utf-8")
+
+                proc = self.run_installer("--claude-code", home=home)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertTrue(proc.stderr.strip())
+                self.assertEqual(settings_path.read_text(encoding="utf-8"), bad_content)
+                self.assertFalse((home / ".claude" / "settings.json.bak").exists())
+
+    def test_claude_settings_preserves_unrelated_enforce_subagent_script_on_install_and_uninstall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+            backup_path = home / ".claude" / "settings.json.bak"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+
+            unrelated_entry = {
+                "matcher": "Bash",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 /opt/custom/enforce_subagent_model.py --audit",
+                    }
+                ],
+            }
+            initial = {"hooks": {"PreToolUse": [unrelated_entry]}}
+            initial_text = json.dumps(initial, indent=2) + "\n"
+            settings_path.write_text(initial_text, encoding="utf-8")
+
+            proc_install = self.run_installer("--claude-code", home=home)
+            self.assertEqual(proc_install.returncode, 0, proc_install.stderr)
+            self.assertTrue(backup_path.is_file())
+            self.assertEqual(backup_path.read_text(encoding="utf-8"), initial_text)
+
+            merged = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(merged["hooks"]["PreToolUse"]), 2)
+            self.assertEqual(merged["hooks"]["PreToolUse"][0], unrelated_entry)
+            self.assertEqual(
+                merged["hooks"]["PreToolUse"][1],
+                {
+                    "matcher": "Agent|Task",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "python3 ~/.claude/hooks/enforce_subagent_model.py",
+                        }
+                    ],
+                },
+            )
+
+            # Remove .bak so uninstall runs surgical stripping
+            backup_path.unlink()
+            proc_uninstall = self.run_installer("--uninstall", "--claude-code", home=home)
+            self.assertEqual(proc_uninstall.returncode, 0, proc_uninstall.stderr)
+            self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8")), initial)
+
+    def test_claude_settings_check_fails_when_matcher_excludes_agent_or_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+
+            self.assertEqual(self.run_installer("--claude-code", home=home).returncode, 0)
+
+            for bad_matcher in ("Bash", "Task"):
+                data = json.loads(settings_path.read_text(encoding="utf-8"))
+                data["hooks"]["PreToolUse"][0]["matcher"] = bad_matcher
+                settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+                check_proc = self.run_installer("--check", "--claude-code", home=home)
+                self.assertNotEqual(
+                    check_proc.returncode,
+                    0,
+                    f"Expected --check to fail for matcher={bad_matcher!r}",
+                )
+                self.assertIn("PreToolUse", check_proc.stdout)
+
+    def test_claude_settings_canonicalization_backs_up_and_reinstall_is_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+            backup_path = home / ".claude" / "settings.json.bak"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+
+            customized = {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Agent|Task",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"python3 {home / '.claude/hooks/enforce_subagent_model.py'}",
+                                    "timeout": 120,
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+            customized_text = json.dumps(customized, indent=2) + "\n"
+            settings_path.write_text(customized_text, encoding="utf-8")
+
+            first = self.run_installer("--claude-code", home=home)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertTrue(backup_path.is_file())
+            self.assertEqual(backup_path.read_text(encoding="utf-8"), customized_text)
+
+            canonical = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                canonical,
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Agent|Task",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "python3 ~/.claude/hooks/enforce_subagent_model.py",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            )
+
+            # Second reinstall with no changes is a true no-op
+            before_bytes = settings_path.read_bytes()
+            before_mtime = settings_path.stat().st_mtime_ns
+            dry_second = self.run_installer("--claude-code", "--dry-run", home=home)
+            self.assertEqual(dry_second.returncode, 0, dry_second.stderr)
+            self.assertIn("already registered", dry_second.stdout)
+
+            second = self.run_installer("--claude-code", home=home)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(settings_path.read_bytes(), before_bytes)
+            self.assertEqual(settings_path.stat().st_mtime_ns, before_mtime)
+            self.assertEqual(backup_path.read_text(encoding="utf-8"), customized_text)
+
+    def test_claude_settings_splits_mixed_non_canonical_entry_preserving_user_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            settings_path = home / ".claude" / "settings.json"
+            backup_path = home / ".claude" / "settings.json.bak"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+
+            user_hook = {"type": "command", "command": "echo user-task-hook"}
+            initial = {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Task",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 $HOME/.claude/hooks/enforce_subagent_model.py",
+                                },
+                                user_hook,
+                            ],
+                        }
+                    ]
+                }
+            }
+            initial_text = json.dumps(initial, indent=2) + "\n"
+            settings_path.write_text(initial_text, encoding="utf-8")
+
+            proc = self.run_installer("--claude-code", home=home)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(backup_path.read_text(encoding="utf-8"), initial_text)
+
+            merged = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                merged["hooks"]["PreToolUse"],
+                [
+                    {"matcher": "Task", "hooks": [user_hook]},
+                    {
+                        "matcher": "Agent|Task",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "python3 ~/.claude/hooks/enforce_subagent_model.py",
+                            }
+                        ],
+                    },
+                ],
+            )
+            check_proc = self.run_installer("--check", "--claude-code", home=home)
+            self.assertEqual(check_proc.returncode, 0, check_proc.stdout + check_proc.stderr)
 
 
 if __name__ == "__main__":
