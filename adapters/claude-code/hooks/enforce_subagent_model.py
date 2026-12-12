@@ -2,12 +2,14 @@
 """Claude Code PreToolUse hook that enforces cost-aware subagent model tiers."""
 
 import json
+import os
+import pathlib
 import re
 import sys
 
-EXPLICIT_MODELS = {"haiku", "sonnet", "opus"}
+REQUIRED_TIERS = ("lightweight", "standard", "heavy")
 
-HAIKU_KEYWORDS = (
+LIGHTWEIGHT_KEYWORDS = (
     "explore",
     "scan",
     "scanner",
@@ -25,7 +27,7 @@ HAIKU_KEYWORDS = (
     "sanity review",
 )
 
-SONNET_KEYWORDS = (
+STANDARD_KEYWORDS = (
     "research",
     "researcher",
     "test",
@@ -50,6 +52,48 @@ SECURITY_BLOCKLIST_RE = re.compile(
 )
 
 
+def _find_tiers_file(start_dir: pathlib.Path) -> pathlib.Path:
+    env_path = os.environ.get("QUOTA_ROUTER_TIERS_FILE", "").strip()
+    if env_path:
+        path = pathlib.Path(env_path).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"QUOTA_ROUTER_TIERS_FILE not found: {path}")
+        return path
+
+    for directory in (start_dir, *start_dir.parents):
+        for candidate in (directory / "tiers.json", directory / "core" / "tiers.json"):
+            if candidate.is_file():
+                return candidate
+
+    raise FileNotFoundError(f"Could not locate tiers.json from {start_dir}")
+
+
+def load_tiers(cli: str = "claude-code") -> dict[str, str]:
+    """Load and validate CLI model tier mappings from tiers.json."""
+    script_file = globals().get("__file__")
+    start_dir = (
+        pathlib.Path(script_file).resolve().parent
+        if script_file
+        else pathlib.Path.cwd().resolve()
+    )
+    tiers_path = _find_tiers_file(start_dir)
+    data = json.loads(tiers_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {tiers_path}")
+
+    cli_tiers = data.get(cli)
+    if not isinstance(cli_tiers, dict):
+        raise ValueError(f"Missing tier mapping for CLI {cli!r} in {tiers_path}")
+
+    resolved: dict[str, str] = {}
+    for tier in REQUIRED_TIERS:
+        value = cli_tiers.get(tier)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Missing or invalid {tier!r} tier for {cli!r} in {tiers_path}")
+        resolved[tier] = value.strip()
+    return resolved
+
+
 def _has_keyword(text: str, keywords: tuple[str, ...]) -> bool:
     if not text:
         return False
@@ -62,10 +106,12 @@ def _is_security_sensitive(text: str) -> bool:
 
 def route_subagent_input(tool_input: dict) -> dict | None:
     """Return updated tool_input dict with routed model, or None if unchanged."""
+    tiers = load_tiers("claude-code")
+    explicit_models = {value.lower() for value in tiers.values()}
     raw_model = str(tool_input.get("model") or "").strip().lower()
 
-    # Respect explicit model selections (including deliberate Opus escalation).
-    if raw_model in EXPLICIT_MODELS or (raw_model and raw_model != "inherit"):
+    # Respect explicit model selections (including deliberate heavy escalation).
+    if raw_model in explicit_models or (raw_model and raw_model != "inherit"):
         return None
 
     subagent_type = str(tool_input.get("subagent_type") or "").strip().lower()
@@ -78,10 +124,10 @@ def route_subagent_input(tool_input: dict) -> dict | None:
     combined = f"{subagent_type} {description}".strip()
 
     target: str | None = None
-    if subagent_type == "explore" or _has_keyword(combined, HAIKU_KEYWORDS):
-        target = "haiku"
-    elif _has_keyword(combined, SONNET_KEYWORDS):
-        target = "sonnet"
+    if subagent_type == "explore" or _has_keyword(combined, LIGHTWEIGHT_KEYWORDS):
+        target = tiers["lightweight"]
+    elif _has_keyword(combined, STANDARD_KEYWORDS):
+        target = tiers["standard"]
 
     if not target:
         return None
@@ -109,7 +155,10 @@ def main() -> int:
     if not isinstance(tool_input, dict):
         return 0
 
-    updated_input = route_subagent_input(tool_input)
+    try:
+        updated_input = route_subagent_input(tool_input)
+    except Exception:
+        return 0
     if not updated_input:
         return 0
 
