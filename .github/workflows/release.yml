@@ -1,0 +1,214 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify release artifacts without publishing a GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Release Readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff and bandit
+        run: python -m pip install --disable-pip-version-check ruff==0.17.6 bandit==1.9.4
+
+      - name: Run full test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Run lint, ShellCheck, and Bandit SAST
+        run: |
+          ruff check . --select E,F,W,B,I,UP --ignore E501
+          bash -n install.sh
+          shellcheck install.sh
+          bandit -r adapters/ benchmarks/ -ll -ii
+
+      - name: Validate VERSION and CHANGELOG against tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          semver_re = re.compile(
+              r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+              r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+              r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+          )
+          version = pathlib.Path("VERSION").read_text(encoding="utf-8").strip()
+          if not semver_re.fullmatch(version):
+              sys.exit(f"ERROR: Invalid SemVer 2.0.0 in VERSION: {version!r}")
+
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          if ref_type == "tag":
+              expected_tag = f"v{version}"
+              if ref_name != expected_tag:
+                  sys.exit(
+                      f"ERROR: Tag {ref_name!r} does not match VERSION ({expected_tag!r})"
+                  )
+              changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+              if not re.search(rf"^## \[{re.escape(version)}\]", changelog, re.MULTILINE):
+                  sys.exit(
+                      f"ERROR: CHANGELOG.md is missing a '## [{version}]' release section"
+                  )
+          print(f"RELEASE METADATA OK: version={version}, ref_type={ref_type}, ref_name={ref_name}")
+          PY
+
+  package-and-release:
+    name: Build Artifacts, Checksums & Provenance
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build clean release archives and Agensi Lite package
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+          import shutil
+          import sys
+          import tarfile
+          import zipfile
+
+          root = pathlib.Path(".").resolve()
+          version = (root / "VERSION").read_text(encoding="utf-8").strip()
+          dist = root / "dist"
+          stage_root = dist / f"quota-router-v{version}"
+          agensi_stage = dist / "agensi-stage"
+
+          if dist.exists():
+              shutil.rmtree(dist)
+          stage_root.mkdir(parents=True)
+          agensi_stage.mkdir(parents=True)
+
+          # 1. Stage full official release (excluding internal planning docs, tests, and caches)
+          include_dirs = ("core", "adapters", "benchmarks")
+          include_files = (
+              "CHANGELOG.md",
+              "LICENSE",
+              "README.md",
+              "README.pt-BR.md",
+              "SECURITY.md",
+              "VERSION",
+              "install.sh",
+              "docs/architecture.md",
+              "docs/benchmarks/BENCHMARK-v0.1.md",
+          )
+
+          def ignore_junk(_dir: str, names: list[str]) -> set[str]:
+              return {n for n in names if n == "__pycache__" or n.endswith((".pyc", ".pyo"))}
+
+          for d in include_dirs:
+              src = root / d
+              if src.is_dir():
+                  shutil.copytree(src, stage_root / d, ignore=ignore_junk)
+
+          for rel in include_files:
+              src = root / rel
+              if src.is_file():
+                  dst = stage_root / rel
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(src, dst)
+
+          # Build .tar.gz and .zip for full distribution
+          tar_path = dist / f"quota-router-v{version}.tar.gz"
+          with tarfile.open(tar_path, "w:gz") as tf:
+              for item in sorted(stage_root.rglob("*")):
+                  tf.add(item, arcname=item.relative_to(dist).as_posix())
+
+          zip_path = dist / f"quota-router-v{version}.zip"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for item in sorted(stage_root.rglob("*")):
+                  if item.is_file():
+                      zf.write(item, arcname=item.relative_to(dist).as_posix())
+
+          # 2. Validate & build standalone Agensi.io skill package (zero external URLs)
+          agensi_skill = root / "adapters" / "agensi" / "quota-router-lite" / "SKILL.md"
+          if not agensi_skill.is_file():
+              sys.exit(f"ERROR: Missing Agensi skill file: {agensi_skill}")
+          skill_text = agensi_skill.read_text(encoding="utf-8")
+          if re.search(r"https?://", skill_text, re.IGNORECASE):
+              sys.exit("ERROR: Agensi SKILL.md contains a forbidden external URL")
+          if "{{PLUGIN_DIR}}" in skill_text:
+              sys.exit("ERROR: Agensi SKILL.md contains unresolved {{PLUGIN_DIR}} placeholder")
+
+          agensi_zip = dist / f"quota-router-lite-agensi-v{version}.zip"
+          with zipfile.ZipFile(agensi_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.write(agensi_skill, arcname="quota-router-lite/SKILL.md")
+
+          # Clean staging directories
+          shutil.rmtree(stage_root)
+          shutil.rmtree(agensi_stage)
+          print(f"Built artifacts: {tar_path.name}, {zip_path.name}, {agensi_zip.name}")
+          PY
+
+      - name: Generate and verify SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum quota-router-*.tar.gz quota-router-*.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance (Sigstore / GitHub Artifact Attestations)
+        if: github.ref_type == 'tag' && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/quota-router-*.tar.gz
+            dist/quota-router-*.zip
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/quota-router-*.tar.gz
+            dist/quota-router-*.zip
+            dist/SHA256SUMS

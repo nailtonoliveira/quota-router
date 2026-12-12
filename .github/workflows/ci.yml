@@ -39,7 +39,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   lint-and-validate:
-    name: Lint, ShellCheck, JSON & Smoke Test
+    name: Lint, ShellCheck, Config & Smoke Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -53,51 +53,97 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install ruff
-        run: python -m pip install --disable-pip-version-check ruff==0.17.6
+      - name: Install ruff and PyYAML
+        run: python -m pip install --disable-pip-version-check ruff==0.17.6 PyYAML==6.0.2
 
-      - name: Run ruff lint
-        run: |
-          ruff check . \
-            --select E,F,W,B,I,UP \
-            --ignore E501 \
-            --per-file-ignores "adapters/antigravity/skills/goat-router/scripts/goat_pipeline.py:F821" \
-            --per-file-ignores "adapters/antigravity/skills/goat-router/scripts/goat_pipeline.py:F704"
+      - name: Run ruff lint (strict, zero exemptions)
+        run: ruff check . --select E,F,W,B,I,UP --ignore E501
 
       - name: Validate install.sh syntax and ShellCheck
         run: |
           bash -n install.sh
           shellcheck install.sh
 
-      - name: Validate JSON files
+      - name: Validate JSON, YAML configs, and VERSION SemVer
         run: |
           python - <<'PY'
           import json
           import pathlib
+          import re
           import sys
+          import yaml
 
           root = pathlib.Path(".")
+
+          # 1. Validate all JSON files (core/tiers.json, benchmarks/*.json, adapter manifests)
           json_files = sorted(
               p for p in root.rglob("*.json")
               if ".git" not in p.parts
           )
-          if not json_files:
-              print("No JSON files found.")
-              sys.exit(0)
-
           for path in json_files:
               with path.open("r", encoding="utf-8") as fh:
                   json.load(fh)
-              print(f"OK: {path}")
+              print(f"JSON OK: {path}")
+
+          # 2. Validate YAML workflow and repo config files (rejecting duplicate keys)
+          class UniqueKeyLoader(yaml.SafeLoader):
+              pass
+
+          def _construct_unique_mapping(loader, node, deep=False):
+              mapping = {}
+              for key_node, value_node in node.value:
+                  key = loader.construct_object(key_node, deep=deep)
+                  if key in mapping:
+                      raise yaml.constructor.ConstructorError(
+                          "while constructing a mapping",
+                          node.start_mark,
+                          f"found duplicate key {key!r}",
+                          key_node.start_mark,
+                      )
+                  mapping[key] = loader.construct_object(value_node, deep=deep)
+              return mapping
+
+          UniqueKeyLoader.add_constructor(
+              yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+              _construct_unique_mapping,
+          )
+
+          yaml_files = sorted(
+              p for p in list(root.glob(".github/**/*.yml"))
+              + list(root.glob(".github/**/*.yaml"))
+              + [root / ".coderabbit.yaml"]
+              if p.is_file()
+          )
+          for path in yaml_files:
+              data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+              if not isinstance(data, dict):
+                  sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
+              print(f"YAML OK: {path}")
+
+          # 3. Validate VERSION strict SemVer 2.0.0 format
+          semver_re = re.compile(
+              r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+              r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+              r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+          )
+          version_text = (root / "VERSION").read_text(encoding="utf-8").strip()
+          if not semver_re.fullmatch(version_text):
+              sys.exit(f"ERROR: VERSION {version_text!r} is not valid SemVer 2.0.0")
+          print(f"VERSION OK: {version_text}")
           PY
 
-      - name: Smoke test installer (--all --dry-run)
+      - name: Smoke test installer (--all --dry-run and --uninstall --all --dry-run)
         run: |
           chmod +x install.sh
           ./install.sh --all --dry-run
+          ./install.sh --uninstall --all --dry-run
+
+      - name: Smoke test benchmark CLI determinism
+        run: python benchmarks/run_benchmark.py --json >/dev/null
 
   security:
-    name: Security (Bandit & Gitleaks)
+    name: Security (Bandit, Gitleaks & Workflow Hardening)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -112,16 +158,96 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install bandit
-        run: python -m pip install --disable-pip-version-check bandit==1.9.4
+      - name: Install bandit and PyYAML
+        run: python -m pip install --disable-pip-version-check bandit==1.9.4 PyYAML==6.0.2
 
       - name: Run Gitleaks secret scan
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run Bandit SAST (medium/high severity)
-        run: bandit -r adapters/ -ll -ii
+      - name: Run Bandit SAST on adapters and benchmarks (medium/high severity)
+        run: bandit -r adapters/ benchmarks/ -ll -ii
+
+      - name: Verify workflow supply-chain invariants (SHA pinning & safe triggers)
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+          import sys
+          import yaml
+
+          class UniqueKeyLoader(yaml.SafeLoader):
+              pass
+
+          def _construct_unique_mapping(loader, node, deep=False):
+              mapping = {}
+              for key_node, value_node in node.value:
+                  key = loader.construct_object(key_node, deep=deep)
+                  if key in mapping:
+                      raise yaml.constructor.ConstructorError(
+                          "while constructing a mapping",
+                          node.start_mark,
+                          f"found duplicate key {key!r}",
+                          key_node.start_mark,
+                      )
+                  mapping[key] = loader.construct_object(value_node, deep=deep)
+              return mapping
+
+          UniqueKeyLoader.add_constructor(
+              yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+              _construct_unique_mapping,
+          )
+
+          sha_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+          wf_dir = pathlib.Path(".github/workflows")
+          workflows = sorted(
+              p for ext in ("*.yml", "*.yaml")
+              for p in wf_dir.glob(ext)
+              if p.is_file()
+          )
+          if not workflows:
+              sys.exit("ERROR: No workflow files found in .github/workflows")
+
+          for wf in workflows:
+              text = wf.read_text(encoding="utf-8")
+              data = yaml.load(text, Loader=UniqueKeyLoader)
+              if not isinstance(data, dict):
+                  sys.exit(f"ERROR: {wf} did not parse to a YAML mapping")
+              triggers = data.get("on", data.get(True))
+              if isinstance(triggers, dict) and "pull_request_target" in triggers:
+                  sys.exit(f"ERROR: Forbidden pull_request_target trigger in {wf}")
+              if isinstance(triggers, list) and "pull_request_target" in triggers:
+                  sys.exit(f"ERROR: Forbidden pull_request_target trigger in {wf}")
+              if triggers == "pull_request_target":
+                  sys.exit(f"ERROR: Forbidden pull_request_target trigger in {wf}")
+
+              jobs = data.get("jobs")
+              if not isinstance(jobs, dict):
+                  sys.exit(f"ERROR: {wf} is missing a valid 'jobs' mapping")
+
+              uses_refs = []
+              for job_id, job in jobs.items():
+                  if not isinstance(job, dict):
+                      continue
+                  if "uses" in job:
+                      uses_refs.append((f"job:{job_id}", job["uses"]))
+                  steps = job.get("steps") or []
+                  if isinstance(steps, list):
+                      for idx, step in enumerate(steps):
+                          if isinstance(step, dict) and "uses" in step:
+                              uses_refs.append((f"job:{job_id}.steps[{idx}]", step["uses"]))
+
+              for loc, ref in uses_refs:
+                  if not isinstance(ref, str) or not ref.strip():
+                      sys.exit(f"ERROR: Invalid 'uses' value in {wf} ({loc}): {ref!r}")
+                  ref = ref.strip()
+                  if ref.startswith("./"):
+                      continue
+                  if not sha_re.fullmatch(ref):
+                      sys.exit(f"ERROR: Unpinned Action in {wf} ({loc}): {ref}")
+              print(f"SUPPLY-CHAIN OK: {wf} ({len(uses_refs)} SHA-pinned Action ref(s))")
+          PY
 
   dco:
     name: DCO Sign-off Check

@@ -8,11 +8,18 @@ Thank you for your interest in contributing to **Quota Router**!
 - **MIT License:** this project is licensed under the MIT License. All contributions are accepted under the same license. Do not modify `LICENSE` in pull requests.
 - **Small, focused PRs:** keep each Pull Request scoped to a single Issue or change.
 
+## Branching Rules (No Stacked PRs)
+
+- **Always branch from `origin/main`:** every Issue gets its own branch created directly from the latest `origin/main` (`git fetch origin && git checkout -b <type>/issue-<n>-<slug> origin/main`).
+- **Always target `base: main`:** never open a PR targeting another feature/fix branch. Stacked PRs bypass `main` CI/CodeRabbit triggers and risk leaving commits stranded outside `main`.
+- **One Issue per PR:** do not mix unrelated fixes or refactors in the same Pull Request.
+
 ## Pull Request Workflow
 
-1. Fork the repository and create a branch from `main`:
+1. Fork the repository and create a branch from `origin/main`:
    ```bash
-   git checkout -b feat/short-description
+   git fetch origin
+   git checkout -b feat/short-description origin/main
    ```
 2. Make minimal, clean changes and add or update unit tests under `tests/`.
 3. Run checks locally before opening a PR:
@@ -20,6 +27,7 @@ Thank you for your interest in contributing to **Quota Router**!
    python3 -m unittest discover -s tests -v
    bash -n install.sh
    ./install.sh --all --dry-run
+   ./install.sh --uninstall --all --dry-run
    ```
 4. Sign off every commit with the Developer Certificate of Origin (**DCO**, required by CI):
    ```bash
@@ -40,8 +48,12 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 
 ## Review Process (CodeRabbit + Maintainer)
 
-- **Automated review:** every Pull Request targeting `main` is automatically reviewed by **CodeRabbit** (configured in `.coderabbit.yaml`). CodeRabbit comments on style, security, and project rules, and does **not** have merge permissions.
-- **Final approval and merge:** all PRs require green CI checks and review/merge by the repository maintainer (`@nailtonoliveira`, enforced via `.github/CODEOWNERS` and GitHub Rulesets).
+- **Automated review:** every Pull Request targeting `main` is automatically reviewed in English (`en-US`, `chill` profile) by **CodeRabbit** (configured in `.coderabbit.yaml`). CodeRabbit comments on bugs, security, and project rules, and does **not** have merge permissions.
+- **How to handle CodeRabbit feedback (avoid review loops):**
+  - Fix **real bugs, security findings, and contract violations**.
+  - Do **not** chase cosmetic nitpicks across endless push cycles; reply or resolve out-of-scope suggestions (`@coderabbitai resolve`) or open a follow-up Issue if worthwhile.
+  - Aim for **at most 2 review rounds** per PR; the maintainer owns the final merge decision.
+- **Final approval and merge:** all PRs require green CI checks (`ci-status`) and review/merge by the repository maintainer (`@nailtonoliveira`, enforced via `.github/CODEOWNERS` and GitHub Rulesets).
 
 ## Adding a New CLI Adapter
 
