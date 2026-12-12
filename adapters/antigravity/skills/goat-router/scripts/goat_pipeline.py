@@ -573,6 +573,51 @@ def resolve_test_cmd(
     return suggested, None
 
 
+REQUIRED_TIERS = ("lightweight", "standard", "heavy")
+
+
+def _find_tiers_file(start_dir: pathlib.Path) -> pathlib.Path:
+    env_path = os.environ.get("QUOTA_ROUTER_TIERS_FILE", "").strip()
+    if env_path:
+        path = pathlib.Path(env_path).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"QUOTA_ROUTER_TIERS_FILE not found: {path}")
+        return path
+
+    for directory in (start_dir, *start_dir.parents):
+        for candidate in (directory / "tiers.json", directory / "core" / "tiers.json"):
+            if candidate.is_file():
+                return candidate
+
+    raise FileNotFoundError(f"Could not locate tiers.json from {start_dir}")
+
+
+def load_tiers(cli: str = "antigravity") -> dict[str, str]:
+    """Load and validate CLI model tier mappings from tiers.json."""
+    script_file = globals().get("__file__")
+    start_dir = (
+        pathlib.Path(script_file).resolve().parent
+        if script_file
+        else pathlib.Path.cwd().resolve()
+    )
+    tiers_path = _find_tiers_file(start_dir)
+    data = json.loads(tiers_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {tiers_path}")
+
+    cli_tiers = data.get(cli)
+    if not isinstance(cli_tiers, dict):
+        raise ValueError(f"Missing tier mapping for CLI {cli!r} in {tiers_path}")
+
+    resolved: dict[str, str] = {}
+    for tier in REQUIRED_TIERS:
+        value = cli_tiers.get(tier)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Missing or invalid {tier!r} tier for {cli!r} in {tiers_path}")
+        resolved[tier] = value.strip()
+    return resolved
+
+
 async def run_pipeline(
     workflow_args: dict | None = None,
     agent_fn=None,
@@ -604,6 +649,11 @@ async def run_pipeline(
     allow_edit = bool(cfg.get("allow_edit", True))
     run_diff_review = bool(cfg.get("run_diff_review", True))
 
+    tiers = load_tiers("antigravity")
+    lightweight_model = tiers["lightweight"]
+    standard_model = tiers["standard"]
+    heavy_model = tiers["heavy"]
+
     trace = {
         "models_used": {},
         "escalated": False,
@@ -623,7 +673,7 @@ async def run_pipeline(
         "before calling finish."
     )
 
-    # Phase 1: Search (Flash-Lite, read-only)
+    # Phase 1: Search (lightweight tier, read-only)
     phase_callable("Search")
     scope_line = f"\nScope hint: {scope_hint}" if scope_hint else ""
     search_res = await agent_callable(
@@ -634,14 +684,14 @@ async def run_pipeline(
             f"{no_bg_guard}{workdir_guard}\nTask: {task}{scope_line}"
         ),
         type_name="research",
-        model="flash_lite",
-        role="Codebase Search (Flash-Lite)",
+        model=lightweight_model,
+        role=f"Codebase Search ({lightweight_model})",
         schema=SEARCH_SCHEMA,
     )
-    trace["models_used"]["search"] = "flash_lite"
+    trace["models_used"]["search"] = lightweight_model
     log_callable(f"Search found {len(search_res['files'])} file(s); risk={search_res['estimated_risk']}")
 
-    # Phase 2: Plan (Pinned Flash worker, or Pro when high complexity/risk)
+    # Phase 2: Plan (Pinned standard worker, or heavy when high complexity/risk)
     phase_callable("Plan")
     high_risk = (complexity == "high") or (
         complexity == "auto"
@@ -655,8 +705,8 @@ async def run_pipeline(
             f"The pipeline runs automated tests in Phase 4 — do not leave test runners open. "
             f"{no_bg_guard}{workdir_guard}"
         ),
-        role="Pinned Worker (Flash)",
-        model="flash",
+        role=f"Pinned Worker ({standard_model})",
+        model=standard_model,
     )
 
     search_json = json.dumps(search_res, indent=2)
@@ -667,12 +717,12 @@ async def run_pipeline(
                 f"Task: {task}\n\n"
                 f"Search context:\n{search_json}"
             ),
-            model="pro",
-            role="Architect Planner (Pro)",
+            model=heavy_model,
+            role=f"Architect Planner ({heavy_model})",
             schema=PLAN_SCHEMA,
         )
-        trace["models_used"]["plan"] = "pro"
-        log_callable("Plan created on Pro (high risk/scope)")
+        trace["models_used"]["plan"] = heavy_model
+        log_callable(f"Plan created on {heavy_model} (high risk/scope)")
     else:
         plan_res = await worker(
             (
@@ -681,8 +731,8 @@ async def run_pipeline(
             ),
             PLAN_SCHEMA,
         )
-        trace["models_used"]["plan"] = "flash (pinned)"
-        log_callable("Plan created on pinned Flash worker")
+        trace["models_used"]["plan"] = f"{standard_model} (pinned)"
+        log_callable(f"Plan created on pinned {standard_model} worker")
 
     if not allow_edit:
         del worker
@@ -696,7 +746,7 @@ async def run_pipeline(
         print(json.dumps(dry_run_report, indent=2))
         return dry_run_report
 
-    # Phase 3: Edit (same pinned Flash worker to keep warm cache)
+    # Phase 3: Edit (same pinned standard worker to keep warm cache)
     phase_callable("Edit")
     plan_json = json.dumps(plan_res, indent=2)
     if high_risk:
@@ -711,7 +761,7 @@ async def run_pipeline(
         )
 
     edit_res = await worker(edit_prompt, EDIT_SCHEMA)
-    trace["models_used"]["edit"] = "flash (pinned)"
+    trace["models_used"]["edit"] = f"{standard_model} (pinned)"
     trace["changed_files"] = edit_res["changed_files"]
     log_callable(f"Edit finished; changed_files={edit_res['changed_files']}")
 
@@ -727,16 +777,16 @@ async def run_pipeline(
 
     rc = 0
     test_out = ""
-    flash_attempts = 0
+    standard_attempts = 0
 
     if effective_test_cmd:
         rc, test_out = run_shell(effective_test_cmd)
         test_out = redact_secrets(test_out)
         log_callable(f"Test `{effective_test_cmd}` exited with code {rc}")
 
-        while rc != 0 and flash_attempts < max_flash_retries:
-            flash_attempts += 1
-            log_callable(f"Flash retry {flash_attempts}/{max_flash_retries}")
+        while rc != 0 and standard_attempts < max_flash_retries:
+            standard_attempts += 1
+            log_callable(f"{standard_model} retry {standard_attempts}/{max_flash_retries}")
             edit_res = await worker(
                 f"Test `{effective_test_cmd}` failed:\n{test_out}\n\nFix the failure with minimal changes.",
                 EDIT_SCHEMA,
@@ -746,7 +796,7 @@ async def run_pipeline(
             )
             rc, test_out = run_shell(effective_test_cmd)
             test_out = redact_secrets(test_out)
-            log_callable(f"Retry {flash_attempts} test exited with code {rc}")
+            log_callable(f"Retry {standard_attempts} test exited with code {rc}")
 
         trace["test_passed"] = rc == 0
     else:
@@ -762,11 +812,11 @@ async def run_pipeline(
 
     if effective_test_cmd and rc != 0:
         trace["escalated"] = True
-        trace["models_used"]["escalate"] = "pro"
-        log_callable("Tests failed; escalating compact failure context to Pro")
+        trace["models_used"]["escalate"] = heavy_model
+        log_callable(f"Tests failed; escalating compact failure context to {heavy_model}")
         fix_res = await agent_callable(
             (
-                f"Tests failed after Flash edits. Diagnose the root cause and fix it. "
+                f"Tests failed after {standard_model} edits. Diagnose the root cause and fix it. "
                 f"{no_bg_guard}{workdir_guard}\n\n"
                 f"Task: {task}\n\n"
                 f"Plan:\n{plan_json}\n\n"
@@ -775,8 +825,8 @@ async def run_pipeline(
                 f"Test output:\n{test_out}\n\n"
                 f"Git diff:\n{diff_out or '(empty)'}"
             ),
-            model="pro",
-            role="Escalated Debugger (Pro)",
+            model=heavy_model,
+            role=f"Escalated Debugger ({heavy_model})",
             schema=FIX_SCHEMA,
         )
         trace["changed_files"] = sorted(
@@ -787,8 +837,8 @@ async def run_pipeline(
         trace["test_passed"] = rc == 0
         log_callable(f"Post-escalation test exited with code {rc}")
     elif run_diff_review and diff_out.strip():
-        trace["models_used"]["review"] = "flash_lite"
-        log_callable("Running lightweight Flash-Lite sanity review on git diff")
+        trace["models_used"]["review"] = lightweight_model
+        log_callable(f"Running lightweight {lightweight_model} sanity review on git diff")
         test_status_note = (
             "tests already passed in Phase 4"
             if effective_test_cmd
@@ -803,8 +853,8 @@ async def run_pipeline(
                 f"Task: {task}\n\nDiff:\n{diff_out}"
             ),
             type_name="research",
-            model="flash_lite",
-            role="Diff Sanity Review (Flash-Lite)",
+            model=lightweight_model,
+            role=f"Diff Sanity Review ({lightweight_model})",
             schema=REVIEW_SCHEMA,
         )
 

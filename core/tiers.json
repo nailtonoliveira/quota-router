@@ -1,0 +1,22 @@
+{
+  "antigravity": {
+    "lightweight": "flash_lite",
+    "standard": "flash",
+    "heavy": "pro"
+  },
+  "claude-code": {
+    "lightweight": "haiku",
+    "standard": "sonnet",
+    "heavy": "opus"
+  },
+  "codex": {
+    "lightweight": "mini",
+    "standard": "standard",
+    "heavy": "reasoning"
+  },
+  "opencode": {
+    "lightweight": "small",
+    "standard": "default",
+    "heavy": "heavy"
+  }
+}

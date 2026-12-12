@@ -2,12 +2,14 @@
 """PreToolUse hook that enforces cost-aware subagent model tiers."""
 
 import json
+import os
+import pathlib
 import re
 import sys
 
-EXPLICIT_TIERS = {"flash_lite", "flash", "pro"}
+REQUIRED_TIERS = ("lightweight", "standard", "heavy")
 
-FLASH_LITE_KEYWORDS = (
+LIGHTWEIGHT_KEYWORDS = (
     "scan",
     "scanner",
     "lookup",
@@ -21,7 +23,7 @@ FLASH_LITE_KEYWORDS = (
     "logs",
 )
 
-FLASH_KEYWORDS = (
+STANDARD_KEYWORDS = (
     "research",
     "researcher",
     "search",
@@ -44,6 +46,48 @@ SECURITY_BLOCKLIST_RE = re.compile(
     r"crypto(?:graphy|graphic)?|payments?)\b",
     re.IGNORECASE,
 )
+
+
+def _find_tiers_file(start_dir: pathlib.Path) -> pathlib.Path:
+    env_path = os.environ.get("QUOTA_ROUTER_TIERS_FILE", "").strip()
+    if env_path:
+        path = pathlib.Path(env_path).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"QUOTA_ROUTER_TIERS_FILE not found: {path}")
+        return path
+
+    for directory in (start_dir, *start_dir.parents):
+        for candidate in (directory / "tiers.json", directory / "core" / "tiers.json"):
+            if candidate.is_file():
+                return candidate
+
+    raise FileNotFoundError(f"Could not locate tiers.json from {start_dir}")
+
+
+def load_tiers(cli: str = "antigravity") -> dict[str, str]:
+    """Load and validate CLI model tier mappings from tiers.json."""
+    script_file = globals().get("__file__")
+    start_dir = (
+        pathlib.Path(script_file).resolve().parent
+        if script_file
+        else pathlib.Path.cwd().resolve()
+    )
+    tiers_path = _find_tiers_file(start_dir)
+    data = json.loads(tiers_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {tiers_path}")
+
+    cli_tiers = data.get(cli)
+    if not isinstance(cli_tiers, dict):
+        raise ValueError(f"Missing tier mapping for CLI {cli!r} in {tiers_path}")
+
+    resolved: dict[str, str] = {}
+    for tier in REQUIRED_TIERS:
+        value = cli_tiers.get(tier)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Missing or invalid {tier!r} tier for {cli!r} in {tiers_path}")
+        resolved[tier] = value.strip()
+    return resolved
 
 
 def _has_keyword(text: str, keywords: tuple[str, ...]) -> bool:
@@ -74,12 +118,19 @@ def main() -> int:
         print(json.dumps({"decision": "allow"}))
         return 0
 
+    try:
+        tiers = load_tiers("antigravity")
+    except Exception:
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    explicit_tiers = {value.lower() for value in tiers.values()}
     model_key = "Model" if "Model" in args else ("model" if "model" in args else "Model")
     raw_model = args.get(model_key)
     current_model = str(raw_model or "").strip().lower()
 
-    # Respect deliberate non-inherit tier selections (e.g., explicit pro escalation).
-    if current_model in EXPLICIT_TIERS:
+    # Respect deliberate non-inherit tier selections (e.g., explicit heavy escalation).
+    if current_model in explicit_tiers:
         print(json.dumps({"decision": "allow"}))
         return 0
 
@@ -97,11 +148,15 @@ def main() -> int:
 
     target: str | None = None
     if type_name == "research":
-        target = "flash_lite" if _has_keyword(role, FLASH_LITE_KEYWORDS) else "flash"
-    elif _has_keyword(role, FLASH_LITE_KEYWORDS):
-        target = "flash_lite"
-    elif _has_keyword(role, FLASH_KEYWORDS):
-        target = "flash"
+        target = (
+            tiers["lightweight"]
+            if _has_keyword(role, LIGHTWEIGHT_KEYWORDS)
+            else tiers["standard"]
+        )
+    elif _has_keyword(role, LIGHTWEIGHT_KEYWORDS):
+        target = tiers["lightweight"]
+    elif _has_keyword(role, STANDARD_KEYWORDS):
+        target = tiers["standard"]
 
     if not target:
         print(json.dumps({"decision": "allow"}))

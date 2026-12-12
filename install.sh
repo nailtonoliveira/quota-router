@@ -198,6 +198,16 @@ remove_and_restore_target() {
   fi
 }
 
+remove_and_restore_if_owned() {
+  local target="$1"
+  local repo_copy="$2"
+  local marker="$3"
+
+  if [[ -e "${target}.bak" || -f "$marker" ]] || { [[ -f "$target" && -f "$repo_copy" ]] && cmp -s "$target" "$repo_copy"; }; then
+    remove_and_restore_target "$target"
+  fi
+}
+
 append_managed_block() {
   local src_file="$1"
   local dst_file="$2"
@@ -583,6 +593,7 @@ install_antigravity() {
   run_cmd mkdir -p "$dst/rules" "$dst/scripts" "$dst/skills/goat-router/scripts"
   run_cmd cp "$src/plugin.json" "$dst/plugin.json"
   run_cmd cp "$src/hooks.json" "$dst/hooks.json"
+  run_cmd cp "$REPO_DIR/core/tiers.json" "$dst/tiers.json"
   run_cmd cp "$src/rules/AGENTS.md" "$dst/rules/AGENTS.md"
   run_cmd cp "$src/scripts/enforce_subagent_model.py" "$dst/scripts/enforce_subagent_model.py"
   run_cmd chmod +x "$dst/scripts/enforce_subagent_model.py"
@@ -612,11 +623,13 @@ install_claude_code() {
   manage_claude_settings validate "$base/settings.json"
   backup_target "$base/skills/goat-router" "$already_installed"
   backup_target "$base/hooks/enforce_subagent_model.py" "$already_installed"
+  backup_target "$base/hooks/tiers.json" "$already_installed"
   run_cmd mkdir -p "$base/skills/goat-router" "$base/hooks"
   run_cmd cp "$src/skills/goat-router/SKILL.md" "$base/skills/goat-router/SKILL.md"
   write_version_file "$base/skills/goat-router/VERSION"
   run_cmd cp "$src/hooks/enforce_subagent_model.py" "$base/hooks/enforce_subagent_model.py"
   run_cmd chmod +x "$base/hooks/enforce_subagent_model.py"
+  run_cmd cp "$REPO_DIR/core/tiers.json" "$base/hooks/tiers.json"
   append_managed_block "$src/CLAUDE.md" "$base/CLAUDE.md"
   manage_claude_settings install "$base/settings.json"
   echo "  ✓ Claude Code skill, hook, CLAUDE.md policy, and settings.json hook installed (v$VERSION)."
@@ -661,9 +674,17 @@ uninstall_antigravity() {
 
 uninstall_claude_code() {
   local base="$HOME/.claude"
+  local marker="$base/skills/goat-router/VERSION"
   echo "Uninstalling Claude Code adapter -> $base"
+  remove_and_restore_if_owned \
+    "$base/hooks/enforce_subagent_model.py" \
+    "$REPO_DIR/adapters/claude-code/hooks/enforce_subagent_model.py" \
+    "$marker"
+  remove_and_restore_if_owned \
+    "$base/hooks/tiers.json" \
+    "$REPO_DIR/core/tiers.json" \
+    "$marker"
   remove_and_restore_target "$base/skills/goat-router"
-  remove_and_restore_target "$base/hooks/enforce_subagent_model.py"
   uninstall_policy_file "$base/CLAUDE.md"
   manage_claude_settings uninstall "$base/settings.json"
   echo "  ✓ Claude Code adapter uninstalled."
@@ -738,7 +759,8 @@ check_claude_code() {
   check_target "claude-code" "$base/skills/goat-router/VERSION" "$base/CLAUDE.md" "$settings_err" \
     "$base/skills/goat-router/SKILL.md" \
     "$base/skills/goat-router/VERSION" \
-    "$base/hooks/enforce_subagent_model.py"
+    "$base/hooks/enforce_subagent_model.py" \
+    "$base/hooks/tiers.json"
 }
 
 check_all_selected() {
@@ -750,6 +772,7 @@ check_all_selected() {
     check_target "antigravity" "$dst/VERSION" "" "" \
       "$dst/plugin.json" \
       "$dst/hooks.json" \
+      "$dst/tiers.json" \
       "$dst/rules/AGENTS.md" \
       "$dst/scripts/enforce_subagent_model.py" \
       "$dst/skills/goat-router/SKILL.md" \
