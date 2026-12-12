@@ -31,10 +31,10 @@ Include as much detail as possible:
 
 - **Zero external runtime dependencies:** only Python 3.10+ standard library and Bash.
 - **Zero telemetry or outbound network calls:** hooks, policies, and the installer do not phone home or transmit user code or credentials to external servers.
-- **Local-only file scope:** `install.sh` writes only to the explicit user CLI config directories you request (`~/.gemini/config/plugins/quota-router`, `~/.claude`, `~/.codex`, `~/.config/opencode`), creates `.bak` backups before modifying existing files, and supports `--dry-run`, `--check`, and `--uninstall`.
+- **Local-only file scope:** `install.sh` writes only to the explicit user CLI config directories you request (`~/.gemini/config/plugins/quota-router`, `~/.claude`, `~/.codex`, `~/.config/opencode`), creates `.bak` backups of pre-existing user files on initial install (reinstalling over an existing Quota Router installation overwrites managed plugin files without replacing the original backup), and supports `--dry-run`, `--check`, and `--uninstall`.
 - **Safe command execution & Prompt Injection defense:** `goat_pipeline.py` runs commands with `shell=False` and blocks LLM-suggested test commands by default (`allow_suggested_test_cmd=false`), requiring explicit opt-in plus strict runner/flag allowlists and path-traversal checks.
 - **Secret redaction before LLM prompts:** common token and credential patterns in test logs and git diffs are redacted before being forwarded to escalation or review subagents.
-- **Security blocklist in hooks:** `PreToolUse` model-routing hooks use whole-word matching and never downgrade security-, auth-, audit-, crypto-, or payment-related tasks.
+- **Security blocklist in hooks:** `PreToolUse` model-routing hooks use whole-word regex matching (`\b...\b`) to avoid downgrading prompts containing standalone `security`, `auth`, `audit`, `crypto`, or `payment` keywords (note: underscore-joined identifiers such as `payment_flow` are not matched by `\b`, so pass an explicit model when needed).
 
 ## CI/CD & Supply Chain Controls
 

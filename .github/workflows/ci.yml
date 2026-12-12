@@ -85,7 +85,29 @@ jobs:
                   json.load(fh)
               print(f"JSON OK: {path}")
 
-          # 2. Validate YAML workflow and repo config files
+          # 2. Validate YAML workflow and repo config files (rejecting duplicate keys)
+          class UniqueKeyLoader(yaml.SafeLoader):
+              pass
+
+          def _construct_unique_mapping(loader, node, deep=False):
+              mapping = {}
+              for key_node, value_node in node.value:
+                  key = loader.construct_object(key_node, deep=deep)
+                  if key in mapping:
+                      raise yaml.constructor.ConstructorError(
+                          "while constructing a mapping",
+                          node.start_mark,
+                          f"found duplicate key {key!r}",
+                          key_node.start_mark,
+                      )
+                  mapping[key] = loader.construct_object(value_node, deep=deep)
+              return mapping
+
+          UniqueKeyLoader.add_constructor(
+              yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+              _construct_unique_mapping,
+          )
+
           yaml_files = sorted(
               p for p in list(root.glob(".github/**/*.yml"))
               + list(root.glob(".github/**/*.yaml"))
@@ -93,15 +115,21 @@ jobs:
               if p.is_file()
           )
           for path in yaml_files:
-              data = yaml.safe_load(path.read_text(encoding="utf-8"))
+              data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
               if not isinstance(data, dict):
                   sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
               print(f"YAML OK: {path}")
 
-          # 3. Validate VERSION SemVer format
+          # 3. Validate VERSION strict SemVer 2.0.0 format
+          semver_re = re.compile(
+              r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+              r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+              r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+          )
           version_text = (root / "VERSION").read_text(encoding="utf-8").strip()
-          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version_text):
-              sys.exit(f"ERROR: VERSION {version_text!r} is not valid SemVer")
+          if not semver_re.fullmatch(version_text):
+              sys.exit(f"ERROR: VERSION {version_text!r} is not valid SemVer 2.0.0")
           print(f"VERSION OK: {version_text}")
           PY
 
@@ -149,14 +177,41 @@ jobs:
           import sys
           import yaml
 
+          class UniqueKeyLoader(yaml.SafeLoader):
+              pass
+
+          def _construct_unique_mapping(loader, node, deep=False):
+              mapping = {}
+              for key_node, value_node in node.value:
+                  key = loader.construct_object(key_node, deep=deep)
+                  if key in mapping:
+                      raise yaml.constructor.ConstructorError(
+                          "while constructing a mapping",
+                          node.start_mark,
+                          f"found duplicate key {key!r}",
+                          key_node.start_mark,
+                      )
+                  mapping[key] = loader.construct_object(value_node, deep=deep)
+              return mapping
+
+          UniqueKeyLoader.add_constructor(
+              yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+              _construct_unique_mapping,
+          )
+
           sha_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
-          workflows = sorted(pathlib.Path(".github/workflows").glob("*.yml"))
+          wf_dir = pathlib.Path(".github/workflows")
+          workflows = sorted(
+              p for ext in ("*.yml", "*.yaml")
+              for p in wf_dir.glob(ext)
+              if p.is_file()
+          )
           if not workflows:
-              sys.exit("ERROR: No workflow files found")
+              sys.exit("ERROR: No workflow files found in .github/workflows")
 
           for wf in workflows:
               text = wf.read_text(encoding="utf-8")
-              data = yaml.safe_load(text)
+              data = yaml.load(text, Loader=UniqueKeyLoader)
               if not isinstance(data, dict):
                   sys.exit(f"ERROR: {wf} did not parse to a YAML mapping")
               triggers = data.get("on", data.get(True))
@@ -166,12 +221,31 @@ jobs:
                   sys.exit(f"ERROR: Forbidden pull_request_target trigger in {wf}")
               if triggers == "pull_request_target":
                   sys.exit(f"ERROR: Forbidden pull_request_target trigger in {wf}")
-              uses_refs = re.findall(r"^\s*-?\s*uses:\s+([^\s#]+)", text, re.MULTILINE)
-              for ref in uses_refs:
+
+              jobs = data.get("jobs")
+              if not isinstance(jobs, dict):
+                  sys.exit(f"ERROR: {wf} is missing a valid 'jobs' mapping")
+
+              uses_refs = []
+              for job_id, job in jobs.items():
+                  if not isinstance(job, dict):
+                      continue
+                  if "uses" in job:
+                      uses_refs.append((f"job:{job_id}", job["uses"]))
+                  steps = job.get("steps") or []
+                  if isinstance(steps, list):
+                      for idx, step in enumerate(steps):
+                          if isinstance(step, dict) and "uses" in step:
+                              uses_refs.append((f"job:{job_id}.steps[{idx}]", step["uses"]))
+
+              for loc, ref in uses_refs:
+                  if not isinstance(ref, str) or not ref.strip():
+                      sys.exit(f"ERROR: Invalid 'uses' value in {wf} ({loc}): {ref!r}")
+                  ref = ref.strip()
                   if ref.startswith("./"):
                       continue
-                  if not sha_re.match(ref):
-                      sys.exit(f"ERROR: Unpinned Action in {wf}: {ref}")
+                  if not sha_re.fullmatch(ref):
+                      sys.exit(f"ERROR: Unpinned Action in {wf} ({loc}): {ref}")
               print(f"SUPPLY-CHAIN OK: {wf} ({len(uses_refs)} SHA-pinned Action ref(s))")
           PY
 
