@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `goat-router` pipeline (`goat_pipeline.py`) now reports `status: "unverified"` (with `trace.test_passed: null` and an explanatory `test.reason`) instead of `"passed"` when no automated test command executes.
+
 ### Added
 - Initial multi-CLI `quota-router` and `goat-router` architecture (`core/` + adapters for Antigravity, Claude Code, Codex CLI, and OpenCode).
 - `PreToolUse` subagent model-routing hooks with unit tests (`tests/`).

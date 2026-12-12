@@ -59,5 +59,10 @@ Call `run_workflow` with:
 
 ## Interpreting Results
 1. Read `Logs:` for phase-by-phase progress and `Output:` for the structured JSON report (`status`, `search`, `plan`, `edit`, `test`, `escalation`, `review`, `trace`).
-2. Check `trace.models_used`, `trace.escalated`, and `trace.test_passed`.
-3. Summarize the outcome, changed files, test result, and any review warnings concisely for the user without re-running work that already passed.
+2. Inspect `status`:
+   - `"passed"`: an automated test command ran and exited with code `0` (`trace.test_passed` is `true`, `test.reason` is `null`).
+   - `"failed"`: an automated test command ran and exited with a non-zero code even after retries/escalation (`trace.test_passed` is `false`, `test.reason` is `null`).
+   - `"unverified"`: edits completed, but no automated test command ran (e.g., `test_cmd` was empty, an LLM-suggested command was blocked by `allow_suggested_test_cmd: false`, or a suggestion failed validation). `trace.test_passed` is `null`, `test.exit_code` is `null`, and `test.reason` explains why no tests ran.
+   - `"plan_only"`: dry-run mode (`allow_edit: false`) stopped after Phase 2 (Plan).
+3. Check `trace.models_used`, `trace.escalated`, and `trace.test_passed`.
+4. Summarize the outcome, changed files, test result (or `test.reason` when `"unverified"`), and any review warnings concisely for the user without re-running work that already passed.

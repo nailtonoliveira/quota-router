@@ -449,6 +449,21 @@ def collect_git_diff(max_chars: int = 12000, cwd: str | None = None) -> str:
     return _truncate_output("\n\n".join(sections), None, max_chars)
 
 
+def _is_launch_failure(rc: int, output: str) -> bool:
+    """Return True if run_shell/run_argv failed before launching a child process."""
+    if rc == 127:
+        return output.startswith("Command not found: ")
+    if rc == 2:
+        return output == "Empty command" or output.startswith(
+            (
+                "Failed to execute command: ",
+                "Invalid command syntax: ",
+                "Unsupported shell operator ",
+            )
+        )
+    return False
+
+
 def run_shell(
     cmd: str | Sequence[str],
     timeout: int = 180,
@@ -777,11 +792,17 @@ async def run_pipeline(
 
     rc = 0
     test_out = ""
+    test_launched = False
     standard_attempts = 0
 
+    def _execute_test_attempt() -> tuple[int, str, bool]:
+        attempt_rc, raw_out = run_shell(effective_test_cmd)
+        attempt_out = redact_secrets(raw_out)
+        return attempt_rc, attempt_out, not _is_launch_failure(attempt_rc, raw_out)
+
     if effective_test_cmd:
-        rc, test_out = run_shell(effective_test_cmd)
-        test_out = redact_secrets(test_out)
+        rc, test_out, launched = _execute_test_attempt()
+        test_launched = test_launched or launched
         log_callable(f"Test `{effective_test_cmd}` exited with code {rc}")
 
         while rc != 0 and standard_attempts < max_flash_retries:
@@ -794,11 +815,11 @@ async def run_pipeline(
             trace["changed_files"] = sorted(
                 set(trace["changed_files"] + edit_res["changed_files"])
             )
-            rc, test_out = run_shell(effective_test_cmd)
-            test_out = redact_secrets(test_out)
+            rc, test_out, launched = _execute_test_attempt()
+            test_launched = test_launched or launched
             log_callable(f"Retry {standard_attempts} test exited with code {rc}")
 
-        trace["test_passed"] = rc == 0
+        trace["test_passed"] = (rc == 0) if test_launched else None
     else:
         log_callable("No test_cmd provided or allowed; skipping automated test execution")
 
@@ -832,9 +853,9 @@ async def run_pipeline(
         trace["changed_files"] = sorted(
             set(trace["changed_files"] + fix_res["changed_files"])
         )
-        rc, test_out = run_shell(effective_test_cmd)
-        test_out = redact_secrets(test_out)
-        trace["test_passed"] = rc == 0
+        rc, test_out, launched = _execute_test_attempt()
+        test_launched = test_launched or launched
+        trace["test_passed"] = (rc == 0) if test_launched else None
         log_callable(f"Post-escalation test exited with code {rc}")
     elif run_diff_review and diff_out.strip():
         trace["models_used"]["review"] = lightweight_model
@@ -858,7 +879,20 @@ async def run_pipeline(
             schema=REVIEW_SCHEMA,
         )
 
-    final_status = "passed" if (not effective_test_cmd or rc == 0) else "failed"
+    if not effective_test_cmd or not test_launched:
+        final_status = "unverified"
+    elif rc == 0:
+        final_status = "passed"
+    else:
+        final_status = "failed"
+
+    if not effective_test_cmd:
+        test_reason = test_cmd_notice or "No test_cmd provided"
+    elif not test_launched:
+        test_reason = test_out or "Test command failed to launch"
+    else:
+        test_reason = None
+
     final_report = {
         "status": final_status,
         "search": search_res,
@@ -868,6 +902,7 @@ async def run_pipeline(
             "command": effective_test_cmd,
             "exit_code": rc if effective_test_cmd else None,
             "output_tail": test_out,
+            "reason": test_reason,
         },
         "escalation": fix_res,
         "review": review_res,
